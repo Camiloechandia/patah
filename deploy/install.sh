@@ -14,6 +14,15 @@ if command -v apt-get >/dev/null; then PKG=apt; elif command -v dnf >/dev/null; 
   echo "Sistema no soportado: se necesita apt (Ubuntu/Debian) o dnf (Oracle Linux/RHEL)"; exit 1; fi
 ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
 
+echo "==> Creando memoria swap de 1 GB (evita que una VM pequeña se congele sin RAM)"
+if [ "$(swapon --show --noheadings | wc -l)" -eq 0 ] && [ ! -f /swapfile ]; then
+  fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 echo "==> Instalando Node.js 20"
 if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 18 ]; then
   if [ "$PKG" = apt ]; then
