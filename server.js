@@ -37,8 +37,8 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   };
   function fail(res, e) {
     if (e.status) return res.status(e.status).json({ error: e.message, ...(e.extra || {}) });
-    if (String(e.message).includes('un_solo_retiro_caminante') || String(e.message).includes('participaciones.persona_id')) {
-      return res.status(409).json({ error: 'Esta persona ya fue caminante en otro retiro. Nadie puede ser caminante dos veces.' });
+    if (String(e.message).includes('un_solo_caminante_confirmado') || /UNIQUE constraint failed: participaciones\.persona_id$/.test(String(e.message))) {
+      return res.status(409).json({ error: 'Esta persona ya está confirmada como caminante en otro retiro. Nadie puede ser caminante dos veces.' });
     }
     if (String(e.message).includes('personas.num_doc')) {
       return res.status(409).json({ error: 'Ya existe una persona con ese número de documento.' });
@@ -181,7 +181,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
 
   // ---------- Personas ----------
   const MIEMBRO_SQL = `EXISTS (SELECT 1 FROM participaciones m JOIN retiros mr ON mr.id = m.retiro_id
-      WHERE m.persona_id = p.id AND (m.rol = 'servidor' OR mr.estado = 'realizado'))`;
+      WHERE m.persona_id = p.id AND m.estado = 'confirmado' AND (m.rol = 'servidor' OR mr.estado = 'realizado'))`;
 
   app.get('/api/personas', ok((req, res) => {
     const f = filtroPersonas(req);
@@ -204,7 +204,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     const rows = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo, p.sexo, p.fecha_nac, p.celular, p.parroquia_id,
         pq.nombre AS parroquia, ${MIEMBRO_SQL} AS miembro,
         (SELECT r.numero || ' ' || c.nombre FROM participaciones pa JOIN retiros r ON r.id = pa.retiro_id JOIN ciudades c ON c.id = r.ciudad_id
-          WHERE pa.persona_id = p.id AND pa.rol = 'caminante') AS retiro_caminante
+          WHERE pa.persona_id = p.id AND pa.rol = 'caminante' AND pa.estado = 'confirmado') AS retiro_caminante
       FROM personas p LEFT JOIN parroquias pq ON pq.id = p.parroquia_id
       WHERE ${where.join(' AND ')} ORDER BY p.nombres, p.apellidos LIMIT ?`).all(...args, limit);
     res.json(rows);
@@ -352,6 +352,11 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     const rol = req.body?.rol === 'servidor' ? 'servidor' : 'caminante';
     const persona = personaVisible(req, Number(req.body?.persona_id));
     if (!persona) throw httpError(404, 'Persona no encontrada');
+    if (rol === 'caminante') {
+      const previo = db.prepare(`SELECT r.numero, c.nombre AS ciudad FROM participaciones pa JOIN retiros r ON r.id = pa.retiro_id
+        JOIN ciudades c ON c.id = r.ciudad_id WHERE pa.persona_id = ? AND pa.rol = 'caminante' AND pa.estado = 'confirmado'`).get(persona.id);
+      if (previo) throw httpError(409, `Ya fue caminante en el retiro ${previo.numero} de ${previo.ciudad}. Nadie puede ser caminante dos veces.`);
+    }
     const id = Number(db.prepare(`INSERT INTO participaciones (persona_id, retiro_id, rol, estado, sorpresa) VALUES (?, ?, ?, 'inscrito', ?)`)
       .run(persona.id, r.id, rol, req.body?.sorpresa ? 1 : 0).lastInsertRowid);
     log(req, 'inscribir', 'retiro', r.id, { persona: persona.id, rol });

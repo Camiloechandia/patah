@@ -142,7 +142,7 @@ export function vistaPrevia(db, { headers, datos }, retiro, tipoForzado) {
   const caminanteEn = db.prepare(`
     SELECT r.numero, c.nombre AS ciudad, r.id AS retiro_id FROM participaciones pa
     JOIN retiros r ON r.id = pa.retiro_id JOIN ciudades c ON c.id = r.ciudad_id
-    WHERE pa.persona_id = ? AND pa.rol = 'caminante'`);
+    WHERE pa.persona_id = ? AND pa.rol = 'caminante' AND pa.estado = 'confirmado'`);
   const refFecha = retiro.fecha_inicio ? new Date(`${retiro.fecha_inicio}T00:00:00Z`) : new Date();
   const enArchivo = new Map();
   const filas = datos.map(({ fila, r }) => {
@@ -185,11 +185,11 @@ export function confirmarImportacion(db, retiro, filas, usuarioId) {
   const insP = db.prepare(`INSERT INTO personas (${CAMPOS.join(', ')}, parroquia_id) VALUES (${CAMPOS.map(() => '?').join(', ')}, ?)`);
   const delC = db.prepare('DELETE FROM contactos WHERE persona_id = ?');
   const insC = db.prepare('INSERT INTO contactos (persona_id, nombre, celular, parentesco, orden) VALUES (?, ?, ?, ?, ?)');
-  const getPa = db.prepare('SELECT id, datos FROM participaciones WHERE persona_id = ? AND retiro_id = ?');
+  const getPa = db.prepare('SELECT id, datos, estado FROM participaciones WHERE persona_id = ? AND retiro_id = ?');
   const insPa = db.prepare('INSERT INTO participaciones (persona_id, retiro_id, rol, estado, sorpresa, datos) VALUES (?, ?, ?, ?, ?, ?)');
-  const updPa = db.prepare('UPDATE participaciones SET sorpresa = ?, datos = ? WHERE id = ?');
+  const updPa = db.prepare('UPDATE participaciones SET sorpresa = ?, datos = ?, estado = ? WHERE id = ?');
   const log = db.prepare('INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalle) VALUES (?, ?, ?, ?, ?)');
-  let creadas = 0; let actualizadas = 0;
+  let creadas = 0; let actualizadas = 0; let confirmados = 0;
   tx(db, () => {
     for (const f of filas) {
       if (f.error) continue;
@@ -211,14 +211,18 @@ export function confirmarImportacion(db, retiro, filas, usuarioId) {
         delC.run(id);
         f.contactos.forEach((c, i) => insC.run(id, c.nombre, c.celular, c.parentesco, i));
       }
+      // Un caminante solo cuenta cuando ya pagó algo; los servidores los confirma el coordinador.
+      const pago = f.rol === 'caminante' && (f.participacion.datos.abonosImportados || []).length > 0;
       const pa = getPa.get(id, retiro.id);
       if (pa) {
-        updPa.run(f.participacion.sorpresa, JSON.stringify({ ...JSON.parse(pa.datos), ...f.participacion.datos }), pa.id);
+        const estado = pa.estado === 'inscrito' && pago ? 'confirmado' : pa.estado;
+        updPa.run(f.participacion.sorpresa, JSON.stringify({ ...JSON.parse(pa.datos), ...f.participacion.datos }), estado, pa.id);
       } else {
-        insPa.run(id, retiro.id, f.rol, 'confirmado', f.participacion.sorpresa, JSON.stringify(f.participacion.datos));
+        insPa.run(id, retiro.id, f.rol, pago ? 'confirmado' : 'inscrito', f.participacion.sorpresa, JSON.stringify(f.participacion.datos));
       }
+      if (pago) confirmados++;
     }
-    log.run(usuarioId, 'importar', 'retiro', retiro.id, JSON.stringify({ creadas, actualizadas }));
+    log.run(usuarioId, 'importar', 'retiro', retiro.id, JSON.stringify({ creadas, actualizadas, confirmados }));
   });
-  return { creadas, actualizadas };
+  return { creadas, actualizadas, confirmados };
 }

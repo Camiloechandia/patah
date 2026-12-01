@@ -103,7 +103,9 @@ CREATE TABLE IF NOT EXISTS participaciones (
   UNIQUE (persona_id, retiro_id)
 );
 -- Regla de PATAH: nadie es caminante más de una vez, en ninguna ciudad.
-CREATE UNIQUE INDEX IF NOT EXISTS un_solo_retiro_caminante ON participaciones(persona_id) WHERE rol = 'caminante';
+-- Solo cuenta quien quedó confirmado (pagó); llenar el formulario no basta.
+DROP INDEX IF EXISTS un_solo_retiro_caminante;
+CREATE UNIQUE INDEX IF NOT EXISTS un_solo_caminante_confirmado ON participaciones(persona_id) WHERE rol = 'caminante' AND estado = 'confirmado';
 CREATE TABLE IF NOT EXISTS auditoria (
   id INTEGER PRIMARY KEY,
   usuario_id INTEGER,

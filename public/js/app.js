@@ -49,6 +49,10 @@ const romano = (n) => {
 };
 const nombreRetiro = (r) => `Retiro ${romano(r.numero)}${r.ciudad ? ` · ${r.ciudad}` : ''}`;
 const formData = (form) => Object.fromEntries(new FormData(form).entries());
+const ESTADOS = {
+  caminante: { inscrito: 'Inscrito, sin pagar', confirmado: 'Pagó · cuenta', retirado: 'No va' },
+  servidor: { inscrito: 'Inscrito', confirmado: 'Confirmado', retirado: 'No va' },
+};
 const ROLES = { admin: 'Administrador general', ciudad: 'Coordinador de ciudad', parroquia: 'Coordinador de parroquia' };
 
 function render(html) { $app.innerHTML = html; window.scrollTo(0, 0); }
@@ -273,14 +277,17 @@ async function vistaRetiro(id, tabInicial) {
   const r = await api('GET', `/api/retiros/${id}`);
   const cam = r.participantes.filter((x) => x.rol === 'caminante');
   const ser = r.participantes.filter((x) => x.rol === 'servidor');
-  const activos = (l) => l.filter((x) => x.estado !== 'retirado').length;
+  const cuentan = (l) => l.filter((x) => x.estado === 'confirmado').length;
+  const pendientes = (l) => l.filter((x) => x.estado === 'inscrito').length;
+  const orden = { confirmado: 0, inscrito: 1, retirado: 2 };
+  const ordenar = (l) => [...l].sort((a, b) => orden[a.estado] - orden[b.estado]);
   const tab = tabInicial || 'caminante';
   const fila = (x) => `<tr class="click ${x.estado === 'retirado' ? 'muted' : ''}" data-persona="${x.persona_id}">
       <td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? `<br><span class="hint">${esc(x.apodo)}</span>` : ''}</td>
       <td>${edad(x.fecha_nac)}</td><td>${esc(x.sexo)}</td><td>${esc(x.talla)}</td><td>${esc(x.parroquia || '')}</td>
       <td>${x.sorpresa ? '<span class="tag tag-orange" title="No contactar al caminante">Sorpresa</span> ' : ''}
         <select class="input estado" data-id="${x.id}" style="width:auto;padding:.2em .5em" onclick="event.stopPropagation()">
-          ${['inscrito', 'confirmado', 'retirado'].map((s) => `<option ${s === x.estado ? 'selected' : ''} value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}
+          ${['inscrito', 'confirmado', 'retirado'].map((s) => `<option ${s === x.estado ? 'selected' : ''} value="${s}">${ESTADOS[x.rol][s]}</option>`).join('')}
         </select></td></tr>`;
   render(`
     <div class="crumbs"><a href="#/">Inicio</a> › ${esc(r.ciudad)} › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › Retiro ${romano(r.numero)}</div>
@@ -302,11 +309,13 @@ async function vistaRetiro(id, tabInicial) {
       <button class="btn btn-primary">Guardar</button>
     </form>
     <div class="stats">
-      <div class="stat"><b>${activos(cam)} / ${r.config.cupoCaminantes}</b><span>Caminantes</span></div>
-      <div class="stat"><b>${activos(ser)} / ${r.config.cupoServidores}</b><span>Servidores</span></div>
+      <div class="stat"><b>${cuentan(cam)} / ${r.config.cupoCaminantes}</b><span>Caminantes que pagaron</span></div>
+      <div class="stat"><b>${pendientes(cam)}</b><span>Inscritos sin pagar</span></div>
+      <div class="stat"><b>${cuentan(ser)} / ${r.config.cupoServidores}</b><span>Servidores confirmados</span></div>
       <div class="stat"><b>${dinero(r.config.valorRetiro, r.config.moneda || r.moneda)}</b><span>Valor del retiro</span></div>
       <div class="stat"><b>${cam.filter((x) => x.sorpresa).length}</b><span>Sorpresas</span></div>
     </div>
+    <p class="hint">Un caminante solo cuenta (cupo, mesas, habitaciones y la regla de un solo retiro) cuando queda en "Pagó · cuenta".</p>
     <section class="card">
       <div class="tabs"><button data-tab="caminante" class="${tab === 'caminante' ? 'on' : ''}">Caminantes (${cam.length})</button>
         <button data-tab="servidor" class="${tab === 'servidor' ? 'on' : ''}">Servidores (${ser.length})</button></div>
@@ -314,7 +323,7 @@ async function vistaRetiro(id, tabInicial) {
         <a class="btn btn-ghost btn-sm" href="#/persona/nueva">+ Persona nueva</a></div>
       <div id="resultados"></div>
       <div class="table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Edad</th><th>Sexo</th><th>Talla</th><th>Parroquia</th><th>Estado</th></tr></thead>
-        <tbody>${(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="6" class="empty">Nadie todavía. Importa el Excel del formulario o agrega personas.</td></tr>'}</tbody></table></div>
+        <tbody>${ordenar(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="6" class="empty">Nadie todavía. Importa el Excel del formulario o agrega personas.</td></tr>'}</tbody></table></div>
     </section>
     <section class="card"><h2>Próximos módulos</h2><div class="soon">Pagos, prendas, habitaciones, mesas, buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 3 a 5.</div></section>`);
   $('#editar').onclick = () => { $('#fe').hidden = !$('#fe').hidden; };
@@ -383,8 +392,8 @@ function mostrarVistaPrevia(r, vp) {
       <div class="stat"><b>${vp.existentes}</b><span>Ya registradas (se actualizan)</span></div>
       <div class="stat"><b>${vp.conError}</b><span>No se importan</span></div>
     </div>
-    <div class="notice">Desmarca las filas que no quieras importar. Las amarillas tienen avisos para revisar después en la ficha; las rojas no se importan.</div>
-    <div class="card table-wrap"><table class="list"><thead><tr><th></th><th>Fila</th><th>Nombre</th><th>Documento</th><th>Nacimiento</th><th>Contactos</th><th>Estado</th></tr></thead><tbody>
+    <div class="notice">Los caminantes con algún abono entran como "Pagó · cuenta"; los demás quedan como inscritos sin pagar y no cuentan hasta que paguen. Desmarca las filas que no quieras importar. Las amarillas tienen avisos para revisar después en la ficha; las rojas no se importan.</div>
+    <div class="card table-wrap"><table class="list"><thead><tr><th></th><th>Fila</th><th>Nombre</th><th>Documento</th><th>Nacimiento</th><th>Contactos</th><th>Pagado</th><th>Estado</th></tr></thead><tbody>
       ${vp.filas.map((f) => `<tr class="${f.error ? 'bad' : f.avisos.some((a) => !a.startsWith('Revisa')) ? 'warn' : ''}">
         <td>${f.error ? '' : `<input type="checkbox" class="incluir" data-fila="${f.fila}" checked>`}</td>
         <td>${f.fila}</td>
@@ -392,6 +401,7 @@ function mostrarVistaPrevia(r, vp) {
         <td>${esc(f.persona.tipo_doc)} ${esc(f.persona.num_doc)}</td>
         <td>${esc(f.persona.fecha_nac)}</td>
         <td>${f.contactos.length}</td>
+        <td>${(f.participacion.datos.abonosImportados || []).reduce((a, b) => a + b, 0).toLocaleString('es-CO') || '0'}</td>
         <td>${f.error ? `<span class="tag tag-red">${esc(f.error)}</span>` : f.existente ? `<span class="tag tag-green">Ya existe (${esc(f.existente.por)})</span>` : '<span class="tag">Nueva</span>'}
           ${f.avisos.filter((a) => !a.startsWith('Revisa') || vp.tipo === 'servidores').map((a) => `<div class="hint">⚠️ ${esc(a)}</div>`).join('')}</td>
       </tr>`).join('')}
@@ -402,7 +412,7 @@ function mostrarVistaPrevia(r, vp) {
     $('#confirmar').disabled = true;
     try {
       const out = await api('POST', '/api/importar/confirmar', { token: vp.token, excluir });
-      toast(`Listo: ${out.creadas} personas nuevas y ${out.actualizadas} actualizadas`);
+      toast(`Listo: ${out.creadas} nuevas, ${out.actualizadas} actualizadas${vp.tipo === 'caminantes' ? `, ${out.confirmados} ya pagaron` : ''}`);
       go(`#/retiro/${r.id}`);
     } catch (err) { toast(err.message, true); $('#confirmar').disabled = false; }
   };
@@ -496,7 +506,7 @@ async function vistaPersona(id) {
     ${id ? `<section class="card" style="margin-top:1rem"><h2>Historial</h2>
       ${p.historial.length ? `<table class="list"><thead><tr><th>Retiro</th><th>Parroquia</th><th>Rol</th><th>Estado</th></tr></thead><tbody>
       ${p.historial.map((h) => `<tr class="click" data-href="#/retiro/${h.retiro_id}"><td>${esc(nombreRetiro(h))}</td><td>${esc(h.parroquia)}</td>
-        <td>${h.rol === 'caminante' ? '<span class="tag tag-orange">Caminante</span>' : '<span class="tag tag-green">Servidor</span>'}${h.sorpresa ? ' <span class="tag">Sorpresa</span>' : ''}</td><td>${esc(h.estado)}</td></tr>`).join('')}
+        <td>${h.rol === 'caminante' ? '<span class="tag tag-orange">Caminante</span>' : '<span class="tag tag-green">Servidor</span>'}${h.sorpresa ? ' <span class="tag">Sorpresa</span>' : ''}</td><td>${esc(ESTADOS[h.rol][h.estado])}</td></tr>`).join('')}
       </tbody></table>` : '<p class="hint">Todavía no ha participado en retiros.</p>'}
       <p class="hint">La asistencia a reuniones aparecerá aquí desde la etapa 2.</p></section>` : ''}`);
   const bindQuitar = () => $$('.quitar').forEach((b) => { b.onclick = () => b.closest('.contacto').remove(); });

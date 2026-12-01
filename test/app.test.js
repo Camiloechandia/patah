@@ -40,9 +40,15 @@ test('configuración inicial, permisos por parroquia y regla de un solo retiro c
     const ana = (await admin('POST', '/api/personas', { nombres: 'ana maria', apellidos: 'perez', num_doc: '1.103.506.123', parroquia_id: pqS })).data.id;
     assert.equal((await admin('POST', '/api/personas', { nombres: 'Otra', num_doc: '1103506123' })).status, 409);
 
-    assert.equal((await admin('POST', `/api/retiros/${r16}/participantes`, { persona_id: ana, rol: 'caminante' })).status, 200);
-    const dos = await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'caminante' });
-    assert.equal(dos.status, 409, 'nadie puede ser caminante dos veces, aunque sea en otra ciudad');
+    const pa16 = (await admin('POST', `/api/retiros/${r16}/participantes`, { persona_id: ana, rol: 'caminante' })).data.id;
+    // Solo llenó el formulario: puede inscribirse en otro retiro.
+    const paB = (await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'caminante' })).data.id;
+    assert.ok(paB);
+    // Pagó en el 16: ya no puede quedar confirmada como caminante en otro.
+    assert.equal((await admin('PUT', `/api/participaciones/${pa16}`, { estado: 'confirmado' })).status, 200);
+    assert.equal((await admin('PUT', `/api/participaciones/${paB}`, { estado: 'confirmado' })).status, 409, 'nadie puede ser caminante dos veces, aunque sea en otra ciudad');
+    assert.equal((await admin('DELETE', `/api/participaciones/${paB}`)).status, 200);
+    assert.equal((await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'caminante' })).status, 409);
     assert.equal((await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'servidor' })).status, 200);
 
     const p = (await admin('GET', `/api/personas/${ana}`)).data;
