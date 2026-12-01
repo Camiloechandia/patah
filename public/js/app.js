@@ -326,6 +326,9 @@ async function vistaRetiro(id, tabInicial) {
         <label class="field"><span>Hasta</span><input class="input" name="fecha_fin" type="date" value="${esc(r.fecha_fin)}"></label>
         <label class="field"><span>Casa de retiro</span><input class="input" name="lugar" value="${esc(r.lugar)}"></label>
         <label class="field"><span>Estado</span><select class="input" name="estado"><option value="preparacion">En preparación</option><option value="realizado" ${r.estado === 'realizado' ? 'selected' : ''}>Ya se realizó</option></select></label>
+        <label class="field"><span>Valor del retiro (${esc(r.config.moneda || r.moneda)})</span><input class="input" name="valorRetiro" type="number" min="0" step="1000" value="${r.config.valorRetiro}"></label>
+        <label class="field"><span>Cupo de caminantes</span><input class="input" name="cupoCaminantes" type="number" min="0" value="${r.config.cupoCaminantes}"></label>
+        <label class="field"><span>Cupo de servidores</span><input class="input" name="cupoServidores" type="number" min="0" value="${r.config.cupoServidores}"></label>
       </div>
       <p class="hint">Cuando marques el retiro como realizado, sus caminantes pasan a ser miembros y pueden asistir a reuniones.</p>
       <button class="btn btn-primary">Guardar</button>
@@ -351,7 +354,9 @@ async function vistaRetiro(id, tabInicial) {
   $('#editar').onclick = () => { $('#fe').hidden = !$('#fe').hidden; };
   $('#fe').onsubmit = async (e) => {
     e.preventDefault();
-    try { await api('PUT', `/api/retiros/${r.id}`, formData(e.target)); toast('Retiro guardado'); vistaRetiro(id, tab); } catch (err) { toast(err.message, true); }
+    const d = formData(e.target);
+    const config = { ...r.config, valorRetiro: d.valorRetiro, cupoCaminantes: d.cupoCaminantes, cupoServidores: d.cupoServidores };
+    try { await api('PUT', `/api/retiros/${r.id}`, { ...d, config }); toast('Retiro guardado'); vistaRetiro(id, tab); } catch (err) { toast(err.message, true); }
   };
   $$('.tabs button').forEach((b) => { b.onclick = () => vistaRetiro(id, b.dataset.tab); });
   $$('tr[data-persona]').forEach((tr) => { tr.onclick = () => go(`#/persona/${tr.dataset.persona}`); });
