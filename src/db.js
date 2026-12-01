@@ -1,0 +1,161 @@
+// Base de datos SQLite (módulo nativo node:sqlite, sin dependencias que compilar).
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_CONFIG = {
+  edadCaminanteMin: 14,
+  edadCaminanteMax: 22,
+  edadServidorMin: 15,
+  edadServidorMax: 40,
+  cupoCaminantes: 60,
+  cupoServidores: 70,
+  valorRetiro: 0,
+  prendas: [],
+};
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS ciudades (
+  id INTEGER PRIMARY KEY,
+  nombre TEXT NOT NULL UNIQUE,
+  moneda TEXT NOT NULL DEFAULT 'COP',
+  config TEXT NOT NULL DEFAULT '{}',
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS parroquias (
+  id INTEGER PRIMARY KEY,
+  ciudad_id INTEGER NOT NULL REFERENCES ciudades(id),
+  nombre TEXT NOT NULL,
+  creado TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (ciudad_id, nombre)
+);
+CREATE TABLE IF NOT EXISTS usuarios (
+  id INTEGER PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  pass_hash TEXT NOT NULL,
+  rol TEXT NOT NULL CHECK (rol IN ('admin','ciudad','parroquia')),
+  ciudad_id INTEGER REFERENCES ciudades(id),
+  parroquia_id INTEGER REFERENCES parroquias(id),
+  activo INTEGER NOT NULL DEFAULT 1,
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sesiones (
+  token TEXT PRIMARY KEY,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+  expira TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS personas (
+  id INTEGER PRIMARY KEY,
+  nombres TEXT NOT NULL,
+  apellidos TEXT NOT NULL DEFAULT '',
+  apodo TEXT NOT NULL DEFAULT '',
+  sexo TEXT NOT NULL DEFAULT '' CHECK (sexo IN ('','F','M')),
+  fecha_nac TEXT NOT NULL DEFAULT '',
+  celular TEXT NOT NULL DEFAULT '',
+  celular_propio INTEGER NOT NULL DEFAULT 1,
+  correo TEXT NOT NULL DEFAULT '',
+  direccion TEXT NOT NULL DEFAULT '',
+  ciudad_residencia TEXT NOT NULL DEFAULT '',
+  tipo_doc TEXT NOT NULL DEFAULT '',
+  num_doc TEXT UNIQUE,
+  talla TEXT NOT NULL DEFAULT '',
+  alergias TEXT NOT NULL DEFAULT '',
+  medicamentos TEXT NOT NULL DEFAULT '',
+  padres_separados INTEGER,
+  parroquia_id INTEGER REFERENCES parroquias(id),
+  notas TEXT NOT NULL DEFAULT '',
+  creado TEXT NOT NULL DEFAULT (datetime('now')),
+  actualizado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS personas_parroquia ON personas(parroquia_id);
+CREATE TABLE IF NOT EXISTS contactos (
+  id INTEGER PRIMARY KEY,
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  nombre TEXT NOT NULL,
+  celular TEXT NOT NULL DEFAULT '',
+  parentesco TEXT NOT NULL DEFAULT '',
+  orden INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS contactos_persona ON contactos(persona_id);
+CREATE TABLE IF NOT EXISTS retiros (
+  id INTEGER PRIMARY KEY,
+  ciudad_id INTEGER NOT NULL REFERENCES ciudades(id),
+  parroquia_id INTEGER NOT NULL REFERENCES parroquias(id),
+  numero INTEGER NOT NULL,
+  fecha_inicio TEXT NOT NULL DEFAULT '',
+  fecha_fin TEXT NOT NULL DEFAULT '',
+  lugar TEXT NOT NULL DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'preparacion' CHECK (estado IN ('preparacion','realizado')),
+  config TEXT NOT NULL DEFAULT '{}',
+  creado TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (ciudad_id, numero)
+);
+CREATE TABLE IF NOT EXISTS participaciones (
+  id INTEGER PRIMARY KEY,
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  rol TEXT NOT NULL CHECK (rol IN ('caminante','servidor')),
+  estado TEXT NOT NULL DEFAULT 'inscrito' CHECK (estado IN ('inscrito','confirmado','retirado')),
+  sorpresa INTEGER NOT NULL DEFAULT 0,
+  datos TEXT NOT NULL DEFAULT '{}',
+  creado TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (persona_id, retiro_id)
+);
+-- Regla de PATAH: nadie es caminante más de una vez, en ninguna ciudad.
+CREATE UNIQUE INDEX IF NOT EXISTS un_solo_retiro_caminante ON participaciones(persona_id) WHERE rol = 'caminante';
+CREATE TABLE IF NOT EXISTS auditoria (
+  id INTEGER PRIMARY KEY,
+  usuario_id INTEGER,
+  accion TEXT NOT NULL,
+  entidad TEXT NOT NULL,
+  entidad_id INTEGER,
+  detalle TEXT NOT NULL DEFAULT '',
+  fecha TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+const SEED = [
+  { nombre: 'Sincelejo', moneda: 'COP', parroquias: ['Sincelejo'], config: {
+    valorRetiro: 420000,
+    prendas: [
+      { nombre: 'Camiseta', colores: ['Azul', 'Verde'], tallas: ['S', 'M', 'L', 'XL'], precio: 30000 },
+      { nombre: 'Canguro', colores: [], tallas: ['S', 'M', 'L', 'XL'], precio: 35000 },
+    ] } },
+  { nombre: 'Cúcuta', moneda: 'COP', parroquias: ['Cúcuta'] },
+  { nombre: 'Guatemala', moneda: 'GTQ', parroquias: ['Guatemala'] },
+  { nombre: 'Bogotá', moneda: 'COP', parroquias: ['Torcoroma', 'San Juan', 'Dei Verbum'] },
+];
+
+export function openDb(file) {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+  db.exec(SCHEMA);
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM ciudades').get();
+  if (n === 0) seed(db);
+  return db;
+}
+
+function seed(db) {
+  const insC = db.prepare('INSERT INTO ciudades (nombre, moneda, config) VALUES (?, ?, ?)');
+  const insP = db.prepare('INSERT INTO parroquias (ciudad_id, nombre) VALUES (?, ?)');
+  tx(db, () => {
+    for (const c of SEED) {
+      const { lastInsertRowid } = insC.run(c.nombre, c.moneda, JSON.stringify({ ...DEFAULT_CONFIG, ...(c.config || {}) }));
+      for (const p of c.parroquias) insP.run(lastInsertRowid, p);
+    }
+  });
+}
+
+export function tx(db, fn) {
+  db.exec('BEGIN');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}

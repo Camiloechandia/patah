@@ -1,0 +1,577 @@
+// App de coordinadores PATAH (una sola página, rutas con #).
+const $app = document.getElementById('app');
+const $top = document.getElementById('top');
+const $nav = document.getElementById('nav');
+let yo = null;
+
+// ---------- Utilidades ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (sel, root = $app) => root.querySelector(sel);
+const $$ = (sel, root = $app) => [...root.querySelectorAll(sel)];
+
+async function api(method, url, body, { raw = false } = {}) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    if (raw) { opts.body = body; opts.headers['Content-Type'] = 'application/octet-stream'; }
+    else { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !url.includes('/ingresar')) { yo = null; go('#/ingresar'); throw new Error(data.error || 'Sesión vencida'); }
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Algo salió mal'), { data });
+  return data;
+}
+
+function toast(msg, err = false) {
+  const t = document.createElement('div');
+  t.className = `toast${err ? ' err' : ''}`;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), err ? 5000 : 2600);
+}
+
+const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
+const edad = (f) => {
+  if (!f) return '';
+  const [y, m, d] = f.split('-').map(Number);
+  const n = new Date();
+  let e = n.getFullYear() - y;
+  if (n.getMonth() + 1 < m || (n.getMonth() + 1 === m && n.getDate() < d)) e--;
+  return e >= 0 && e < 120 ? e : '';
+};
+const dinero = (v, moneda = 'COP') => {
+  try { return new Intl.NumberFormat('es-CO', { style: 'currency', currency: moneda, maximumFractionDigits: 0 }).format(v || 0); } catch { return `${moneda} ${v}`; }
+};
+const fechaLarga = (f) => (f ? new Date(`${f}T12:00:00`).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const romano = (n) => {
+  const t = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  let s = ''; for (const [v, r] of t) while (n >= v) { s += r; n -= v; } return s;
+};
+const nombreRetiro = (r) => `Retiro ${romano(r.numero)}${r.ciudad ? ` · ${r.ciudad}` : ''}`;
+const formData = (form) => Object.fromEntries(new FormData(form).entries());
+const ROLES = { admin: 'Administrador general', ciudad: 'Coordinador de ciudad', parroquia: 'Coordinador de parroquia' };
+
+function render(html) { $app.innerHTML = html; window.scrollTo(0, 0); }
+function nav(activo) {
+  $top.hidden = !yo;
+  if (!yo) return;
+  const items = [['#/', 'Inicio', '🏠'], ['#/personas', 'Personas', '👥']];
+  if (yo.rol === 'admin') items.push(['#/coordinadores', 'Coordinadores', '🔑']);
+  items.push(['#/cuenta', yo.nombre.split(' ')[0], '👤']);
+  $nav.innerHTML = items.map(([h, t, i]) => `<a href="${h}" class="${activo === h ? 'on' : ''}" title="${esc(t)}">${i} <span>${esc(t)}</span></a>`).join('');
+}
+const cargando = () => render('<p class="empty">Cargando…</p>');
+
+// ---------- Rutas ----------
+const rutas = [
+  [/^#\/ingresar$/, vistaIngreso],
+  [/^#\/?$/, vistaInicio],
+  [/^#\/ciudad\/(\d+)$/, vistaCiudad],
+  [/^#\/parroquia\/(\d+)$/, vistaParroquia],
+  [/^#\/retiro\/(\d+)$/, vistaRetiro],
+  [/^#\/retiro\/(\d+)\/importar$/, vistaImportar],
+  [/^#\/personas$/, vistaPersonas],
+  [/^#\/persona\/nueva$/, () => vistaPersona(null)],
+  [/^#\/persona\/(\d+)$/, vistaPersona],
+  [/^#\/coordinadores$/, vistaCoordinadores],
+  [/^#\/cuenta$/, vistaCuenta],
+];
+
+async function route() {
+  const hash = location.hash.split('?')[0] || '#/';
+  if (!yo && hash !== '#/ingresar') {
+    const estado = await api('GET', '/api/estado');
+    yo = estado.usuario;
+    if (!yo) { nav(); return estado.necesitaConfiguracion ? vistaConfiguracion() : vistaIngreso(); }
+  }
+  for (const [re, fn] of rutas) {
+    const m = hash.match(re);
+    if (m) {
+      nav(`#/${hash.split('/')[1] || ''}`.replace(/\/$/, '/'));
+      try { await fn(...m.slice(1)); } catch (e) { if (!/Sesión/.test(e.message)) render(`<div class="card"><p class="error">${esc(e.message)}</p><a href="#/">Volver al inicio</a></div>`); }
+      return;
+    }
+  }
+  go('#/');
+}
+window.addEventListener('hashchange', route);
+const query = () => new URLSearchParams(location.hash.split('?')[1] || '');
+
+// ---------- Ingreso ----------
+function pantallaLogin(titulo, cuerpo) {
+  render(`<div class="login"><img src="/img/logo.png" alt="PATAH"><h1>${titulo}</h1><div class="card">${cuerpo}</div></div>`);
+}
+
+function vistaIngreso() {
+  if (yo) return go('#/');
+  nav();
+  pantallaLogin('Coordinadores', `
+    <form id="f">
+      <label class="field"><span>Correo</span><input class="input" name="email" type="email" autocomplete="username" required></label>
+      <label class="field"><span>Contraseña</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
+      <p class="error" id="err"></p>
+      <button class="btn btn-primary btn-block">Entrar</button>
+    </form>`);
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/api/ingresar', formData(e.target)); yo = null; go('#/'); } catch (err) { $('#err').textContent = err.message; }
+  };
+}
+
+function vistaConfiguracion() {
+  pantallaLogin('Bienvenido a la app de PATAH', `
+    <p class="hint">Crea la cuenta del administrador general. Con ella podrás crear a los coordinadores de cada ciudad y parroquia.</p>
+    <form id="f">
+      <label class="field"><span>Tu nombre</span><input class="input" name="nombre" required></label>
+      <label class="field"><span>Correo</span><input class="input" name="email" type="email" required></label>
+      <label class="field"><span>Contraseña (mínimo 8 caracteres)</span><input class="input" name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+      <p class="error" id="err"></p>
+      <button class="btn btn-primary btn-block">Crear administrador</button>
+    </form>`);
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/api/configuracion-inicial', formData(e.target)); yo = null; go('#/'); } catch (err) { $('#err').textContent = err.message; }
+  };
+}
+
+// ---------- Inicio ----------
+async function vistaInicio() {
+  cargando();
+  const ciudades = await api('GET', '/api/ciudades');
+  render(`
+    <div class="head"><h1>Hola, ${esc(yo.nombre.split(' ')[0])}</h1><span class="spacer"></span>
+      ${yo.rol === 'admin' ? '<button class="btn btn-ghost btn-sm" id="nuevaCiudad">+ Ciudad</button>' : ''}</div>
+    <p class="hint">${esc(ROLES[yo.rol])}</p>
+    <div class="cards">${ciudades.map((c) => `
+      <section class="card city">
+        <h2>${esc(c.nombre)} <span class="money">${esc(c.moneda)}</span></h2>
+        <ul class="plist">${c.parroquias.map((p) => `
+          <li><a href="#/parroquia/${p.id}">${esc(p.nombre)} <small>${p.personas} personas · ${p.retiros} retiros</small></a></li>`).join('') || '<li class="hint">Sin parroquias</li>'}
+        </ul>
+        ${c.editable ? `<a class="btn btn-ghost btn-sm" href="#/ciudad/${c.id}">⚙️ Configurar ciudad</a>` : ''}
+      </section>`).join('')}
+    </div>`);
+  const nc = $('#nuevaCiudad');
+  if (nc) nc.onclick = async () => {
+    const nombre = prompt('Nombre de la nueva ciudad');
+    if (!nombre) return;
+    const moneda = prompt('Moneda (código de 3 letras, ej. COP, GTQ, USD)', 'COP') || 'COP';
+    try { const { id } = await api('POST', '/api/ciudades', { nombre, moneda }); go(`#/ciudad/${id}`); } catch (e) { toast(e.message, true); }
+  };
+}
+
+// ---------- Ciudad: configuración ----------
+async function vistaCiudad(id) {
+  cargando();
+  const c = (await api('GET', '/api/ciudades')).find((x) => x.id === Number(id));
+  if (!c) throw new Error('Ciudad no encontrada');
+  const cfg = c.config;
+  const prendaHtml = (p = {}) => `
+    <div class="prenda">
+      <label><span class="hint">Prenda</span><input class="input" data-k="nombre" value="${esc(p.nombre)}" placeholder="Camiseta"></label>
+      <label><span class="hint">Colores (separados por coma)</span><input class="input" data-k="colores" value="${esc((p.colores || []).join(', '))}" placeholder="Azul, Verde"></label>
+      <label><span class="hint">Tallas</span><input class="input" data-k="tallas" value="${esc((p.tallas || []).join(', '))}" placeholder="S, M, L, XL"></label>
+      <label><span class="hint">Precio</span><input class="input" data-k="precio" type="number" min="0" step="1000" value="${esc(p.precio ?? '')}"></label>
+      <button type="button" class="btn btn-danger btn-sm quitar">Quitar</button>
+    </div>`;
+  render(`
+    <div class="crumbs"><a href="#/">Inicio</a> › ${esc(c.nombre)}</div>
+    <div class="head"><h1>${esc(c.nombre)}</h1></div>
+    <form id="f" class="card">
+      <h2>Configuración de la ciudad</h2>
+      <p class="hint">Cada retiro nuevo copia esta configuración. Luego puedes cambiarla solo para ese retiro.</p>
+      <div class="form-grid">
+        ${yo.rol === 'admin' ? `<label class="field"><span>Nombre</span><input class="input" name="nombre" value="${esc(c.nombre)}"></label>` : ''}
+        <label class="field"><span>Moneda</span><input class="input" name="moneda" value="${esc(c.moneda)}" maxlength="3" placeholder="COP"></label>
+        <label class="field"><span>Valor del retiro</span><input class="input" name="valorRetiro" type="number" min="0" step="1000" value="${cfg.valorRetiro}"></label>
+        <label class="field"><span>Edad caminantes (mín.)</span><input class="input" name="edadCaminanteMin" type="number" value="${cfg.edadCaminanteMin}"></label>
+        <label class="field"><span>Edad caminantes (máx.)</span><input class="input" name="edadCaminanteMax" type="number" value="${cfg.edadCaminanteMax}"></label>
+        <label class="field"><span>Edad servidores (mín.)</span><input class="input" name="edadServidorMin" type="number" value="${cfg.edadServidorMin}"></label>
+        <label class="field"><span>Edad servidores (máx.)</span><input class="input" name="edadServidorMax" type="number" value="${cfg.edadServidorMax}"></label>
+        <label class="field"><span>Cupo de caminantes</span><input class="input" name="cupoCaminantes" type="number" value="${cfg.cupoCaminantes}"></label>
+        <label class="field"><span>Cupo de servidores</span><input class="input" name="cupoServidores" type="number" value="${cfg.cupoServidores}"></label>
+      </div>
+      <h2>Prendas</h2>
+      <div id="prendas">${cfg.prendas.map(prendaHtml).join('')}</div>
+      <button type="button" class="btn btn-ghost btn-sm" id="addPrenda">+ Agregar prenda</button>
+      <p class="error" id="err"></p>
+      <button class="btn btn-primary">Guardar configuración</button>
+    </form>
+    <section class="card">
+      <h2>Parroquias</h2>
+      <ul class="plist">${c.parroquias.map((p) => `<li class="row"><a href="#/parroquia/${p.id}" style="flex:1">${esc(p.nombre)}</a>
+        <button class="btn btn-ghost btn-sm renombrar" data-id="${p.id}" data-n="${esc(p.nombre)}">Renombrar</button></li>`).join('')}</ul>
+      <form id="fp" class="row"><input class="input" name="nombre" placeholder="Nueva parroquia" required style="flex:1"><button class="btn btn-green">Agregar</button></form>
+    </section>`);
+  const bindQuitar = () => $$('.quitar').forEach((b) => { b.onclick = () => b.closest('.prenda').remove(); });
+  bindQuitar();
+  $('#addPrenda').onclick = () => { $('#prendas').insertAdjacentHTML('beforeend', prendaHtml()); bindQuitar(); };
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(e.target);
+    const prendas = $$('.prenda').map((row) => Object.fromEntries($$('[data-k]', row).map((i) => [i.dataset.k, i.value])));
+    const config = { ...d, prendas };
+    try {
+      await api('PUT', `/api/ciudades/${c.id}`, { nombre: d.nombre, moneda: d.moneda, config });
+      toast('Configuración guardada');
+      vistaCiudad(id);
+    } catch (err) { $('#err').textContent = err.message; }
+  };
+  $('#fp').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('POST', `/api/ciudades/${c.id}/parroquias`, formData(e.target)); vistaCiudad(id); } catch (err) { toast(err.message, true); }
+  };
+  $$('.renombrar').forEach((b) => { b.onclick = async () => {
+    const nombre = prompt('Nuevo nombre de la parroquia', b.dataset.n);
+    if (!nombre) return;
+    try { await api('PUT', `/api/parroquias/${b.dataset.id}`, { nombre }); vistaCiudad(id); } catch (err) { toast(err.message, true); }
+  }; });
+}
+
+// ---------- Parroquia ----------
+async function vistaParroquia(id) {
+  cargando();
+  const p = await api('GET', `/api/parroquias/${id}`);
+  render(`
+    <div class="crumbs"><a href="#/">Inicio</a> › ${esc(p.ciudad)} › ${esc(p.nombre)}</div>
+    <div class="head"><h1>${esc(p.nombre)}</h1><span class="spacer"></span>
+      <a class="btn btn-ghost btn-sm" href="#/personas?parroquia=${p.id}">👥 ${p.personas} personas</a></div>
+    <section class="card">
+      <div class="head"><h2 style="margin:0">Retiros</h2><span class="spacer"></span><button class="btn btn-primary btn-sm" id="nuevo">+ Nuevo retiro</button></div>
+      <form id="fn" class="card" hidden style="box-shadow:none;border:2px solid var(--line)">
+        <div class="form-grid">
+          <label class="field"><span>Número</span><input class="input" name="numero" type="number" min="1" placeholder="Siguiente de ${esc(p.ciudad)}"></label>
+          <label class="field"><span>Desde</span><input class="input" name="fecha_inicio" type="date"></label>
+          <label class="field"><span>Hasta</span><input class="input" name="fecha_fin" type="date"></label>
+          <label class="field"><span>Casa de retiro</span><input class="input" name="lugar"></label>
+          <label class="field"><span>Estado</span><select class="input" name="estado"><option value="preparacion">En preparación</option><option value="realizado">Ya se realizó</option></select></label>
+        </div>
+        <p class="error" id="err"></p>
+        <button class="btn btn-green">Crear retiro</button>
+      </form>
+      ${p.retiros.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Retiro</th><th>Fechas</th><th>Caminantes</th><th>Servidores</th><th>Estado</th></tr></thead><tbody>
+        ${p.retiros.map((r) => `<tr class="click" data-href="#/retiro/${r.id}"><td><b>${romano(r.numero)}</b> <span class="hint">(${r.numero})</span></td>
+          <td>${fechaLarga(r.fecha_inicio)}${r.fecha_fin ? ` – ${fechaLarga(r.fecha_fin)}` : ''}</td><td>${r.caminantes}</td><td>${r.servidores}</td>
+          <td>${r.estado === 'realizado' ? '<span class="tag tag-green">Realizado</span>' : '<span class="tag tag-orange">En preparación</span>'}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="empty">Aún no hay retiros. Crea uno o importa los Excel del último retiro.</p>'}
+    </section>
+    <section class="card">
+      <h2>Reuniones y asistencia</h2>
+      <div class="soon">Llega en la etapa 2: reuniones semanales, asistencia con QR y lista de respaldo.</div>
+    </section>`);
+  $('#nuevo').onclick = () => { $('#fn').hidden = !$('#fn').hidden; };
+  $('#fn').onsubmit = async (e) => {
+    e.preventDefault();
+    try { const { id: rid } = await api('POST', '/api/retiros', { ...formData(e.target), parroquia_id: p.id }); go(`#/retiro/${rid}`); } catch (err) { $('#err').textContent = err.message; }
+  };
+  $$('tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
+}
+
+// ---------- Retiro ----------
+async function vistaRetiro(id, tabInicial) {
+  cargando();
+  const r = await api('GET', `/api/retiros/${id}`);
+  const cam = r.participantes.filter((x) => x.rol === 'caminante');
+  const ser = r.participantes.filter((x) => x.rol === 'servidor');
+  const activos = (l) => l.filter((x) => x.estado !== 'retirado').length;
+  const tab = tabInicial || 'caminante';
+  const fila = (x) => `<tr class="click ${x.estado === 'retirado' ? 'muted' : ''}" data-persona="${x.persona_id}">
+      <td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? `<br><span class="hint">${esc(x.apodo)}</span>` : ''}</td>
+      <td>${edad(x.fecha_nac)}</td><td>${esc(x.sexo)}</td><td>${esc(x.talla)}</td><td>${esc(x.parroquia || '')}</td>
+      <td>${x.sorpresa ? '<span class="tag tag-orange" title="No contactar al caminante">Sorpresa</span> ' : ''}
+        <select class="input estado" data-id="${x.id}" style="width:auto;padding:.2em .5em" onclick="event.stopPropagation()">
+          ${['inscrito', 'confirmado', 'retirado'].map((s) => `<option ${s === x.estado ? 'selected' : ''} value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}
+        </select></td></tr>`;
+  render(`
+    <div class="crumbs"><a href="#/">Inicio</a> › ${esc(r.ciudad)} › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › Retiro ${romano(r.numero)}</div>
+    <div class="head"><h1>${esc(nombreRetiro(r))}</h1>
+      ${r.estado === 'realizado' ? '<span class="tag tag-green">Realizado</span>' : '<span class="tag tag-orange">En preparación</span>'}
+      <span class="spacer"></span>
+      <a class="btn btn-green btn-sm" href="#/retiro/${r.id}/importar">⬆️ Importar Excel</a>
+      <button class="btn btn-ghost btn-sm" id="editar">Editar datos</button></div>
+    <p class="hint">${esc(r.parroquia)}${r.lugar ? ` · ${esc(r.lugar)}` : ''}${r.fecha_inicio ? ` · ${fechaLarga(r.fecha_inicio)}${r.fecha_fin ? ` – ${fechaLarga(r.fecha_fin)}` : ''}` : ''}</p>
+    <form id="fe" class="card" hidden>
+      <div class="form-grid">
+        <label class="field"><span>Número</span><input class="input" name="numero" type="number" value="${r.numero}"></label>
+        <label class="field"><span>Desde</span><input class="input" name="fecha_inicio" type="date" value="${esc(r.fecha_inicio)}"></label>
+        <label class="field"><span>Hasta</span><input class="input" name="fecha_fin" type="date" value="${esc(r.fecha_fin)}"></label>
+        <label class="field"><span>Casa de retiro</span><input class="input" name="lugar" value="${esc(r.lugar)}"></label>
+        <label class="field"><span>Estado</span><select class="input" name="estado"><option value="preparacion">En preparación</option><option value="realizado" ${r.estado === 'realizado' ? 'selected' : ''}>Ya se realizó</option></select></label>
+      </div>
+      <p class="hint">Cuando marques el retiro como realizado, sus caminantes pasan a ser miembros y pueden asistir a reuniones.</p>
+      <button class="btn btn-primary">Guardar</button>
+    </form>
+    <div class="stats">
+      <div class="stat"><b>${activos(cam)} / ${r.config.cupoCaminantes}</b><span>Caminantes</span></div>
+      <div class="stat"><b>${activos(ser)} / ${r.config.cupoServidores}</b><span>Servidores</span></div>
+      <div class="stat"><b>${dinero(r.config.valorRetiro, r.config.moneda || r.moneda)}</b><span>Valor del retiro</span></div>
+      <div class="stat"><b>${cam.filter((x) => x.sorpresa).length}</b><span>Sorpresas</span></div>
+    </div>
+    <section class="card">
+      <div class="tabs"><button data-tab="caminante" class="${tab === 'caminante' ? 'on' : ''}">Caminantes (${cam.length})</button>
+        <button data-tab="servidor" class="${tab === 'servidor' ? 'on' : ''}">Servidores (${ser.length})</button></div>
+      <div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
+        <a class="btn btn-ghost btn-sm" href="#/persona/nueva">+ Persona nueva</a></div>
+      <div id="resultados"></div>
+      <div class="table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Edad</th><th>Sexo</th><th>Talla</th><th>Parroquia</th><th>Estado</th></tr></thead>
+        <tbody>${(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="6" class="empty">Nadie todavía. Importa el Excel del formulario o agrega personas.</td></tr>'}</tbody></table></div>
+    </section>
+    <section class="card"><h2>Próximos módulos</h2><div class="soon">Pagos, prendas, habitaciones, mesas, buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 3 a 5.</div></section>`);
+  $('#editar').onclick = () => { $('#fe').hidden = !$('#fe').hidden; };
+  $('#fe').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('PUT', `/api/retiros/${r.id}`, formData(e.target)); toast('Retiro guardado'); vistaRetiro(id, tab); } catch (err) { toast(err.message, true); }
+  };
+  $$('.tabs button').forEach((b) => { b.onclick = () => vistaRetiro(id, b.dataset.tab); });
+  $$('tr[data-persona]').forEach((tr) => { tr.onclick = () => go(`#/persona/${tr.dataset.persona}`); });
+  $$('.estado').forEach((s) => { s.onchange = async () => {
+    try { await api('PUT', `/api/participaciones/${s.dataset.id}`, { estado: s.value }); toast('Estado actualizado'); } catch (err) { toast(err.message, true); }
+  }; });
+  let timer;
+  $('#buscar').oninput = (e) => {
+    clearTimeout(timer);
+    const q = e.target.value.trim();
+    if (q.length < 2) { $('#resultados').innerHTML = ''; return; }
+    timer = setTimeout(async () => {
+      const ya = new Set(r.participantes.map((x) => x.persona_id));
+      const lista = (await api('GET', `/api/personas?q=${encodeURIComponent(q)}&limit=8`)).filter((x) => !ya.has(x.id));
+      $('#resultados').innerHTML = lista.map((x) => `<div class="row" style="padding:.3rem 0">
+        <span style="flex:1">${esc(x.nombres)} ${esc(x.apellidos)} <span class="hint">${esc(x.parroquia || '')}${x.retiro_caminante ? ` · fue caminante (${esc(x.retiro_caminante)})` : ''}</span></span>
+        <button class="btn btn-green btn-sm add" data-id="${x.id}">Agregar como ${tab}</button></div>`).join('') || '<p class="hint">Sin resultados.</p>';
+      $$('.add').forEach((b) => { b.onclick = async () => {
+        try { await api('POST', `/api/retiros/${r.id}/participantes`, { persona_id: Number(b.dataset.id), rol: tab }); vistaRetiro(id, tab); } catch (err) { toast(err.message, true); }
+      }; });
+    }, 250);
+  };
+}
+
+// ---------- Importar ----------
+async function vistaImportar(id) {
+  cargando();
+  const r = await api('GET', `/api/retiros/${id}`);
+  render(`
+    <div class="crumbs"><a href="#/">Inicio</a> › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › <a href="#/retiro/${r.id}">Retiro ${romano(r.numero)}</a> › Importar</div>
+    <div class="head"><h1>Importar Excel del formulario</h1></div>
+    <div class="card">
+      <p>Descarga las respuestas del Google Form como Excel (.xlsx) y súbelas aquí. La app reconoce si es el formulario de caminantes o el de servidores.</p>
+      <div class="toolbar">
+        <input type="file" id="archivo" accept=".xlsx" class="input">
+        <select id="tipo" class="input"><option value="">Detectar automáticamente</option><option value="caminantes">Caminantes</option><option value="servidores">Servidores</option></select>
+        <button class="btn btn-primary" id="leer">Ver vista previa</button>
+      </div>
+      <p class="error" id="err"></p>
+    </div>
+    <div id="vp"></div>`);
+  $('#leer').onclick = async () => {
+    const f = $('#archivo').files[0];
+    if (!f) return ($('#err').textContent = 'Escoge un archivo');
+    $('#err').textContent = '';
+    $('#vp').innerHTML = '<p class="empty">Leyendo…</p>';
+    try {
+      const vp = await api('POST', `/api/importar/vista-previa?retiro=${r.id}&tipo=${$('#tipo').value}`, await f.arrayBuffer(), { raw: true });
+      mostrarVistaPrevia(r, vp);
+    } catch (err) { $('#vp').innerHTML = ''; $('#err').textContent = err.message; }
+  };
+}
+
+function mostrarVistaPrevia(r, vp) {
+  const box = $('#vp');
+  box.innerHTML = `
+    <div class="stats">
+      <div class="stat"><b>${vp.tipo === 'caminantes' ? 'Caminantes' : 'Servidores'}</b><span>Tipo de formulario</span></div>
+      <div class="stat"><b>${vp.nuevas}</b><span>Personas nuevas</span></div>
+      <div class="stat"><b>${vp.existentes}</b><span>Ya registradas (se actualizan)</span></div>
+      <div class="stat"><b>${vp.conError}</b><span>No se importan</span></div>
+    </div>
+    <div class="notice">Desmarca las filas que no quieras importar. Las amarillas tienen avisos para revisar después en la ficha; las rojas no se importan.</div>
+    <div class="card table-wrap"><table class="list"><thead><tr><th></th><th>Fila</th><th>Nombre</th><th>Documento</th><th>Nacimiento</th><th>Contactos</th><th>Estado</th></tr></thead><tbody>
+      ${vp.filas.map((f) => `<tr class="${f.error ? 'bad' : f.avisos.some((a) => !a.startsWith('Revisa')) ? 'warn' : ''}">
+        <td>${f.error ? '' : `<input type="checkbox" class="incluir" data-fila="${f.fila}" checked>`}</td>
+        <td>${f.fila}</td>
+        <td><b>${esc(f.persona.nombres)}</b> ${esc(f.persona.apellidos)}${f.persona.apodo ? `<br><span class="hint">${esc(f.persona.apodo)}</span>` : ''}</td>
+        <td>${esc(f.persona.tipo_doc)} ${esc(f.persona.num_doc)}</td>
+        <td>${esc(f.persona.fecha_nac)}</td>
+        <td>${f.contactos.length}</td>
+        <td>${f.error ? `<span class="tag tag-red">${esc(f.error)}</span>` : f.existente ? `<span class="tag tag-green">Ya existe (${esc(f.existente.por)})</span>` : '<span class="tag">Nueva</span>'}
+          ${f.avisos.filter((a) => !a.startsWith('Revisa') || vp.tipo === 'servidores').map((a) => `<div class="hint">⚠️ ${esc(a)}</div>`).join('')}</td>
+      </tr>`).join('')}
+    </tbody></table></div>
+    <button class="btn btn-primary" id="confirmar">Importar filas marcadas</button>`;
+  $('#confirmar').onclick = async () => {
+    const excluir = $$('.incluir').filter((c) => !c.checked).map((c) => Number(c.dataset.fila));
+    $('#confirmar').disabled = true;
+    try {
+      const out = await api('POST', '/api/importar/confirmar', { token: vp.token, excluir });
+      toast(`Listo: ${out.creadas} personas nuevas y ${out.actualizadas} actualizadas`);
+      go(`#/retiro/${r.id}`);
+    } catch (err) { toast(err.message, true); $('#confirmar').disabled = false; }
+  };
+}
+
+// ---------- Personas ----------
+async function vistaPersonas() {
+  cargando();
+  const q = query();
+  const ciudades = await api('GET', '/api/ciudades');
+  const parroquias = ciudades.flatMap((c) => c.parroquias.map((p) => ({ ...p, ciudad: c.nombre })));
+  render(`
+    <div class="head"><h1>Personas</h1><span class="spacer"></span><a class="btn btn-primary btn-sm" href="#/persona/nueva">+ Persona nueva</a></div>
+    <div class="toolbar">
+      <input class="input" id="q" placeholder="Buscar por nombre, apodo, documento o celular" value="${esc(q.get('q') || '')}">
+      <select class="input" id="parroquia"><option value="">Todas las parroquias</option>
+        ${parroquias.map((p) => `<option value="${p.id}" ${String(p.id) === q.get('parroquia') ? 'selected' : ''}>${esc(p.ciudad)} · ${esc(p.nombre)}</option>`).join('')}</select>
+      <label class="check" style="margin:0"><input type="checkbox" id="miembro" ${q.get('miembro') === '1' ? 'checked' : ''}> Solo miembros</label>
+    </div>
+    <div class="card table-wrap" id="lista"><p class="empty">Cargando…</p></div>`);
+  const cargar = async () => {
+    const params = new URLSearchParams();
+    if ($('#q').value.trim()) params.set('q', $('#q').value.trim());
+    if ($('#parroquia').value) params.set('parroquia', $('#parroquia').value);
+    if ($('#miembro').checked) params.set('miembro', '1');
+    history.replaceState(null, '', `#/personas${params.toString() ? `?${params}` : ''}`);
+    const lista = await api('GET', `/api/personas?${params}`);
+    $('#lista').innerHTML = lista.length ? `<table class="list"><thead><tr><th>Nombre</th><th>Edad</th><th>Celular</th><th>Parroquia</th><th></th></tr></thead><tbody>
+      ${lista.map((x) => `<tr class="click" data-id="${x.id}"><td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? ` <span class="hint">(${esc(x.apodo)})</span>` : ''}</td>
+        <td>${edad(x.fecha_nac)}</td><td>${esc(x.celular)}</td><td>${esc(x.parroquia || '')}</td>
+        <td>${x.miembro ? '<span class="tag tag-green">Miembro</span>' : x.retiro_caminante ? '<span class="tag tag-orange">Caminante</span>' : ''}</td></tr>`).join('')}
+      </tbody></table>${lista.length >= 200 ? '<p class="hint">Mostrando las primeras 200. Usa el buscador para encontrar a alguien.</p>' : ''}`
+      : '<p class="empty">No hay personas con ese filtro.</p>';
+    $$('tr[data-id]').forEach((tr) => { tr.onclick = () => go(`#/persona/${tr.dataset.id}`); });
+  };
+  let t;
+  $('#q').oninput = () => { clearTimeout(t); t = setTimeout(cargar, 250); };
+  $('#parroquia').onchange = cargar;
+  $('#miembro').onchange = cargar;
+  cargar();
+}
+
+async function vistaPersona(id) {
+  cargando();
+  const [p, ciudades] = await Promise.all([
+    id ? api('GET', `/api/personas/${id}`) : Promise.resolve({ contactos: [], historial: [], celular_propio: 1 }),
+    api('GET', '/api/ciudades'),
+  ]);
+  const parroquias = ciudades.flatMap((c) => c.parroquias.map((x) => ({ ...x, ciudad: c.nombre })));
+  const contactoHtml = (c = {}) => `<div class="contacto">
+      <label><span class="hint">Nombre</span><input class="input" data-k="nombre" value="${esc(c.nombre)}"></label>
+      <label><span class="hint">Celular</span><input class="input" data-k="celular" value="${esc(c.celular)}" inputmode="tel"></label>
+      <label><span class="hint">Parentesco</span><input class="input" data-k="parentesco" value="${esc(c.parentesco)}"></label>
+      <button type="button" class="btn btn-danger btn-sm quitar">Quitar</button></div>`;
+  const sel = (name, opts, val) => `<select class="input" name="${name}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${String(val ?? '') === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  render(`
+    <div class="crumbs"><a href="#/personas">Personas</a> › ${id ? esc(`${p.nombres} ${p.apellidos}`) : 'Nueva'}</div>
+    <div class="head"><h1>${id ? esc(`${p.nombres} ${p.apellidos}`) : 'Nueva persona'}</h1>
+      ${p.fecha_nac ? `<span class="tag">${edad(p.fecha_nac)} años</span>` : ''}
+      ${p.historial.some((h) => h.rol === 'servidor' || h.estado_retiro === 'realizado') ? '<span class="tag tag-green">Miembro</span>' : ''}</div>
+    <form id="f">
+      <section class="card"><h2>Datos personales</h2><div class="form-grid">
+        <label class="field"><span>Nombres *</span><input class="input" name="nombres" value="${esc(p.nombres)}" required></label>
+        <label class="field"><span>Apellidos</span><input class="input" name="apellidos" value="${esc(p.apellidos)}"></label>
+        <label class="field"><span>Apodo</span><input class="input" name="apodo" value="${esc(p.apodo)}"></label>
+        <label class="field"><span>Sexo</span>${sel('sexo', [['', '—'], ['F', 'Mujer'], ['M', 'Hombre']], p.sexo)}</label>
+        <label class="field"><span>Fecha de nacimiento</span><input class="input" type="date" name="fecha_nac" value="${esc(p.fecha_nac)}"></label>
+        <label class="field"><span>Tipo de documento</span>${sel('tipo_doc', [['', '—'], ['TI', 'Tarjeta de identidad'], ['CC', 'Cédula'], ['CE', 'Cédula de extranjería'], ['PA', 'Pasaporte'], ['RC', 'Registro civil']], p.tipo_doc)}</label>
+        <label class="field"><span>Número de documento</span><input class="input" name="num_doc" value="${esc(p.num_doc)}"></label>
+        <label class="field"><span>Parroquia</span>${sel('parroquia_id', [['', '—'], ...parroquias.map((x) => [x.id, `${x.ciudad} · ${x.nombre}`])], p.parroquia_id)}</label>
+        <label class="field"><span>Celular</span><input class="input" name="celular" value="${esc(p.celular)}" inputmode="tel"></label>
+        <label class="field"><span>Correo</span><input class="input" type="email" name="correo" value="${esc(p.correo)}"></label>
+        <label class="field"><span>Dirección</span><input class="input" name="direccion" value="${esc(p.direccion)}"></label>
+        <label class="field"><span>Ciudad donde vive</span><input class="input" name="ciudad_residencia" value="${esc(p.ciudad_residencia)}"></label>
+        <label class="field"><span>Talla de camiseta</span><input class="input" name="talla" value="${esc(p.talla)}"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="celular_propio" ${p.celular_propio ? 'checked' : ''}> El celular es de la persona (no de un acudiente)</label></section>
+      <section class="card"><h2>Salud</h2><div class="form-grid">
+        <label class="field"><span>Alergias</span><textarea class="input" name="alergias">${esc(p.alergias)}</textarea></label>
+        <label class="field"><span>Medicamentos</span><textarea class="input" name="medicamentos">${esc(p.medicamentos)}</textarea></label>
+      </div></section>
+      <section class="card"><h2>Contactos de emergencia</h2>
+        <div id="contactos">${(p.contactos.length ? p.contactos : [{}]).map(contactoHtml).join('')}</div>
+        <button type="button" class="btn btn-ghost btn-sm" id="addContacto">+ Agregar contacto</button>
+        <div class="field" style="margin-top:1rem"><span>¿Papás separados?</span>${sel('padres_separados', [['', 'No se sabe'], ['1', 'Sí'], ['0', 'No']], p.padres_separados)}</div>
+      </section>
+      <section class="card"><h2>Notas</h2><textarea class="input" name="notas">${esc(p.notas)}</textarea></section>
+      <p class="error" id="err"></p>
+      <button class="btn btn-primary">${id ? 'Guardar cambios' : 'Crear persona'}</button>
+    </form>
+    ${id ? `<section class="card" style="margin-top:1rem"><h2>Historial</h2>
+      ${p.historial.length ? `<table class="list"><thead><tr><th>Retiro</th><th>Parroquia</th><th>Rol</th><th>Estado</th></tr></thead><tbody>
+      ${p.historial.map((h) => `<tr class="click" data-href="#/retiro/${h.retiro_id}"><td>${esc(nombreRetiro(h))}</td><td>${esc(h.parroquia)}</td>
+        <td>${h.rol === 'caminante' ? '<span class="tag tag-orange">Caminante</span>' : '<span class="tag tag-green">Servidor</span>'}${h.sorpresa ? ' <span class="tag">Sorpresa</span>' : ''}</td><td>${esc(h.estado)}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="hint">Todavía no ha participado en retiros.</p>'}
+      <p class="hint">La asistencia a reuniones aparecerá aquí desde la etapa 2.</p></section>` : ''}`);
+  const bindQuitar = () => $$('.quitar').forEach((b) => { b.onclick = () => b.closest('.contacto').remove(); });
+  bindQuitar();
+  $('#addContacto').onclick = () => { $('#contactos').insertAdjacentHTML('beforeend', contactoHtml()); bindQuitar(); };
+  $$('tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(e.target);
+    d.celular_propio = e.target.celular_propio.checked;
+    d.padres_separados = d.padres_separados === '' ? null : d.padres_separados === '1';
+    d.contactos = $$('.contacto').map((row) => Object.fromEntries($$('[data-k]', row).map((i) => [i.dataset.k, i.value])));
+    try {
+      if (id) { await api('PUT', `/api/personas/${id}`, d); toast('Guardado'); vistaPersona(id); }
+      else { const { id: nid } = await api('POST', '/api/personas', d); toast('Persona creada'); go(`#/persona/${nid}`); }
+    } catch (err) {
+      $('#err').innerHTML = esc(err.message) + (err.data?.personaId ? ` <a href="#/persona/${err.data.personaId}">Ver la ficha</a>` : '');
+    }
+  };
+}
+
+// ---------- Coordinadores ----------
+async function vistaCoordinadores() {
+  cargando();
+  const [usuarios, ciudades] = await Promise.all([api('GET', '/api/usuarios'), api('GET', '/api/ciudades')]);
+  const parroquias = ciudades.flatMap((c) => c.parroquias.map((p) => ({ ...p, ciudad: c.nombre })));
+  render(`
+    <div class="head"><h1>Coordinadores</h1></div>
+    <section class="card table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Dónde</th><th></th></tr></thead><tbody>
+      ${usuarios.map((u) => `<tr class="${u.activo ? '' : 'muted'}"><td><b>${esc(u.nombre)}</b></td><td>${esc(u.email)}</td><td>${esc(ROLES[u.rol])}</td>
+        <td>${esc(u.parroquia ? `${u.ciudad} · ${u.parroquia}` : u.ciudad || 'Todas')}</td>
+        <td class="row"><button class="btn btn-ghost btn-sm clave" data-id="${u.id}">Cambiar contraseña</button>
+          ${u.id !== yo.id ? `<button class="btn btn-sm ${u.activo ? 'btn-danger' : 'btn-green'} activo" data-id="${u.id}" data-a="${u.activo ? 0 : 1}">${u.activo ? 'Desactivar' : 'Activar'}</button>` : ''}</td></tr>`).join('')}
+    </tbody></table></section>
+    <form id="f" class="card"><h2>Nuevo coordinador</h2><div class="form-grid">
+      <label class="field"><span>Nombre</span><input class="input" name="nombre" required></label>
+      <label class="field"><span>Correo</span><input class="input" type="email" name="email" required></label>
+      <label class="field"><span>Contraseña inicial</span><input class="input" name="password" minlength="8" required autocomplete="new-password"></label>
+      <label class="field"><span>Rol</span><select class="input" name="rol" id="rol">
+        <option value="parroquia">Coordinador de parroquia</option><option value="ciudad">Coordinador de ciudad</option><option value="admin">Administrador general</option></select></label>
+      <label class="field" id="campoCiudad" hidden><span>Ciudad</span><select class="input" name="ciudad_id">${ciudades.map((c) => `<option value="${c.id}">${esc(c.nombre)}</option>`).join('')}</select></label>
+      <label class="field" id="campoParroquia"><span>Parroquia</span><select class="input" name="parroquia_id">${parroquias.map((p) => `<option value="${p.id}">${esc(p.ciudad)} · ${esc(p.nombre)}</option>`).join('')}</select></label>
+    </div><p class="hint">Comparte la contraseña inicial por privado; el coordinador puede cambiarla en "Mi cuenta".</p>
+    <p class="error" id="err"></p><button class="btn btn-primary">Crear coordinador</button></form>`);
+  const ajustar = () => { const r = $('#rol').value; $('#campoCiudad').hidden = r !== 'ciudad'; $('#campoParroquia').hidden = r !== 'parroquia'; };
+  $('#rol').onchange = ajustar;
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/api/usuarios', formData(e.target)); toast('Coordinador creado'); vistaCoordinadores(); } catch (err) { $('#err').textContent = err.message; }
+  };
+  $$('.activo').forEach((b) => { b.onclick = async () => {
+    try { await api('PUT', `/api/usuarios/${b.dataset.id}`, { activo: b.dataset.a === '1' }); vistaCoordinadores(); } catch (err) { toast(err.message, true); }
+  }; });
+  $$('.clave').forEach((b) => { b.onclick = async () => {
+    const password = prompt('Nueva contraseña (mínimo 8 caracteres)');
+    if (!password) return;
+    try { await api('PUT', `/api/usuarios/${b.dataset.id}`, { password }); toast('Contraseña cambiada'); } catch (err) { toast(err.message, true); }
+  }; });
+}
+
+// ---------- Mi cuenta ----------
+function vistaCuenta() {
+  render(`
+    <div class="head"><h1>Mi cuenta</h1></div>
+    <section class="card"><p><b>${esc(yo.nombre)}</b><br>${esc(yo.email)}<br><span class="hint">${esc(ROLES[yo.rol])}</span></p>
+      <button class="btn btn-ghost" id="salir">Cerrar sesión</button></section>
+    <form id="f" class="card"><h2>Cambiar contraseña</h2>
+      <label class="field"><span>Contraseña actual</span><input class="input" type="password" name="actual" required autocomplete="current-password"></label>
+      <label class="field"><span>Nueva contraseña</span><input class="input" type="password" name="nueva" minlength="8" required autocomplete="new-password"></label>
+      <p class="error" id="err"></p><button class="btn btn-primary">Cambiar</button></form>`);
+  $('#salir').onclick = async () => { await api('POST', '/api/salir'); yo = null; go('#/ingresar'); };
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('PUT', '/api/mi-contrasena', formData(e.target)); toast('Contraseña cambiada'); e.target.reset(); } catch (err) { $('#err').textContent = err.message; }
+  };
+}
+
+route();

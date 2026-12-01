@@ -1,6 +1,5 @@
-# Reemplaza patah.duckdns.org por tu subdominio de DuckDNS.
-# Caddy obtiene y renueva solo el certificado HTTPS gratis de Let's Encrypt.
-patah.duckdns.org {
+# Ejemplo. El instalador escribe uno de estos por sitio en /etc/caddy/sitios/.
+patah.vazlia.com {
 	encode gzip
 	reverse_proxy 127.0.0.1:3000
 }

@@ -1,432 +1,501 @@
-// Servidor PATAH: Express sirve las pantallas, Socket.IO sincroniza en tiempo real
-// y el estado se guarda en data/state.json (sin base de datos externa).
-const path = require('path');
-const fs = require('fs');
-const crypto = require('crypto');
-const http = require('http');
-const express = require('express');
-const { Server } = require('socket.io');
-const QRCode = require('qrcode');
+// App de PATAH: retiros y asistencia a reuniones, organizada por ciudad y parroquia.
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { openDb, tx, DEFAULT_CONFIG } from './src/db.js';
+import { createAuth, hashPassword, verifyPassword, loginLimiter } from './src/auth.js';
+import { leerExcel, vistaPrevia, confirmarImportacion } from './src/importar.js';
+import { limpiar, nombrePropio, telefono, documento, tipoDocumento, fecha } from './src/normalizar.js';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-const ADMIN_PIN = process.env.ADMIN_PIN || 'patah';
-const PUBLIC_URL = process.env.PUBLIC_URL || ''; // ej. https://patah.duckdns.org
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const PUBLIC_URL = process.env.PUBLIC_URL || '';
 
-const INITIAL_WEIGHT = 10;
-const SELECTED_WEIGHT = 2;
-const MAX_ANSWER = 280;
-const MAX_NAME = 40;
-const MAX_WARMUP = 40;
-
-const newId = () => crypto.randomBytes(8).toString('hex');
-
-// ---------- Estado y persistencia ----------
-
-function freshSession(prev = {}) {
-  return {
-    id: newId(),
-    createdAt: new Date().toISOString(),
-    currentPhase: 1,
-    activeSituationId: null,
-    acceptingAnswers: false,
-    warmupQuestion: prev.warmupQuestion || '“En una sola palabra, ¿cómo definirías un mal día?”',
-    speakersCount: prev.speakersCount || 3,
-    displayMode: 'register', // register | situation | draw | compare
-    situations: [],
-    users: [],
-    answers: [],
-    lastDraw: null,
-  };
-}
-
-function loadState() {
-  try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8');
-    return { ...freshSession(), ...JSON.parse(raw) };
-  } catch {
-    return freshSession();
-  }
-}
-
-let state = loadState();
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = STATE_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-    fs.renameSync(tmp, STATE_FILE);
-  }, 250);
-}
-
-// ---------- Utilidades de dominio ----------
-
-const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
-const userById = (id) => state.users.find((u) => u.id === id);
-const situationById = (id) => state.situations.find((s) => s.id === id);
-const activeSituation = () => situationById(state.activeSituationId);
-const findAnswer = (userId, situationId, phase) =>
-  state.answers.find((a) => a.userId === userId && a.situationId === situationId && a.phase === phase);
-
-// Conexiones vivas por participante (un joven puede tener varias pestañas)
-const liveSockets = new Map(); // userId -> Set(socketId)
-const isConnected = (userId) => (liveSockets.get(userId)?.size || 0) > 0;
-const connectedUsers = () => state.users.filter((u) => isConnected(u.id));
-
-// Sorteo ponderado sin reemplazo entre los participantes conectados.
-function weightedDraw(candidates, n) {
-  const pool = candidates.map((u) => ({ u, w: Math.max(u.weight, 0.0001) }));
-  const picked = [];
-  while (picked.length < n && pool.length) {
-    const total = pool.reduce((s, p) => s + p.w, 0);
-    let r = Math.random() * total;
-    let idx = 0;
-    for (; idx < pool.length - 1; idx++) {
-      r -= pool[idx].w;
-      if (r < 0) break;
-    }
-    picked.push(pool[idx].u);
-    pool.splice(idx, 1);
-  }
-  return picked;
-}
-
-// Qué debe ver cada participante. La respuesta de la Fase 1 solo viaja al
-// celular después de enviar la de la Fase 2.
-function participantView(user) {
-  const base = {
-    sessionId: state.id,
-    warmupQuestion: state.warmupQuestion,
-    phase: state.currentPhase,
-  };
-  if (!user) return { ...base, screen: 'join' };
-
-  const me = { id: user.id, name: user.name };
-  const sit = activeSituation();
-  const selected =
-    state.lastDraw && state.lastDraw.userIds.includes(user.id) && state.lastDraw.situationId === state.activeSituationId
-      ? true
-      : false;
-
-  if (sit) {
-    const situation = { id: sit.id, order: sit.order, title: sit.title };
-    const mine = findAnswer(user.id, sit.id, state.currentPhase);
-    if (state.acceptingAnswers && !mine) {
-      return { ...base, me, screen: state.currentPhase === 1 ? 'answer1' : 'answer2', situation };
-    }
-    if (state.currentPhase === 2 && mine) {
-      const before = findAnswer(user.id, sit.id, 1);
-      return {
-        ...base, me, screen: 'waiting', selected, situation,
-        mirror: { before: before ? before.text : null, after: mine.text },
-      };
-    }
-    return { ...base, me, screen: 'waiting', selected, situation, answered: !!mine };
-  }
-  return { ...base, me, screen: 'waiting', selected };
-}
-
-function situationSummary(s) {
-  const count = (phase) => state.answers.filter((a) => a.situationId === s.id && a.phase === phase).length;
-  return { id: s.id, order: s.order, title: s.title, createdAt: s.createdAt, answers1: count(1), answers2: count(2) };
-}
-
-function adminView() {
-  const sit = activeSituation();
-  const feed = sit
-    ? state.answers
-        .filter((a) => a.situationId === sit.id && a.phase === state.currentPhase)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map((a) => ({ id: a.id, text: a.text, createdAt: a.createdAt })) // sin nombre: anónimo
-    : [];
-  return {
-    sessionId: state.id,
-    currentPhase: state.currentPhase,
-    activeSituationId: state.activeSituationId,
-    acceptingAnswers: state.acceptingAnswers,
-    warmupQuestion: state.warmupQuestion,
-    speakersCount: state.speakersCount,
-    displayMode: state.displayMode,
-    situations: state.situations.map(situationSummary),
-    users: state.users.map((u) => ({
-      id: u.id, name: u.name, warmup: u.warmup, weight: u.weight,
-      timesSelected: u.timesSelected, connected: isConnected(u.id),
-    })),
-    connectedCount: connectedUsers().length,
-    feed,
-    lastDraw: state.lastDraw && {
-      ...state.lastDraw,
-      names: state.lastDraw.userIds.map((id) => userById(id)?.name || '(eliminado)'),
-    },
-    moderators: io.sockets.adapter.rooms.get('admins')?.size || 0,
-  };
-}
-
-function displayView() {
-  const sit = activeSituation();
-  const scope = sit ? [sit.id] : state.situations.map((s) => s.id);
-  const texts = (phase) => state.answers.filter((a) => a.phase === phase && scope.includes(a.situationId)).map((a) => a.text);
-  return {
-    mode: state.displayMode,
-    phase: state.currentPhase,
-    warmupQuestion: state.warmupQuestion,
-    users: state.users.map((u) => ({ name: u.name, warmup: u.warmup })),
-    connectedCount: connectedUsers().length,
-    situation: sit ? { order: sit.order, title: sit.title } : null,
-    acceptingAnswers: state.acceptingAnswers,
-    answerCount: sit ? state.answers.filter((a) => a.situationId === sit.id && a.phase === state.currentPhase).length : 0,
-    draw: state.lastDraw && {
-      at: state.lastDraw.at,
-      names: state.lastDraw.userIds.map((id) => userById(id)?.name || ''),
-    },
-    compare: { phase1: texts(1), phase2: texts(2) },
-  };
-}
-
-// ---------- Servidor ----------
-
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server);
-
-app.set('trust proxy', true);
-app.disable('x-powered-by');
-
-const pub = path.join(__dirname, 'public');
-const page = (f) => (req, res) => res.sendFile(path.join(pub, f));
-app.get('/', (req, res) => res.redirect('/join'));
-app.get(['/join', '/waiting', '/answer/phase1', '/answer/phase2'], page('participant.html'));
-app.get('/admin', page('admin.html'));
-app.get('/display', page('display.html'));
-
-// Logo: usa public/img/logo.png si existe; si no, el provisional en SVG.
-app.get('/logo', (req, res) => {
-  for (const f of ['logo.png', 'logo.webp', 'logo.jpg', 'logo.svg']) {
-    const p = path.join(pub, 'img', f);
-    if (fs.existsSync(p)) return res.sendFile(p);
-  }
-  res.sendStatus(404);
-});
-
-app.get('/qr.svg', async (req, res) => {
-  const base = PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-  const svg = await QRCode.toString(`${base}/join`, { type: 'svg', margin: 1, color: { dark: '#1F2937', light: '#FFFFFF' } });
-  res.type('image/svg+xml').send(svg);
-});
-app.get('/join-url', (req, res) => res.json({ url: `${PUBLIC_URL || `${req.protocol}://${req.get('host')}`}/join` }));
-
-// Exportación CSV para guardar las respuestas después de la actividad.
-app.get('/admin/export.csv', (req, res) => {
-  if (req.query.pin !== ADMIN_PIN) return res.sendStatus(403);
-  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['situacion_orden', 'situacion', 'fase', 'participante', 'respuesta', 'fecha']];
-  for (const a of state.answers) {
-    const s = situationById(a.situationId);
-    rows.push([s?.order, s?.title, a.phase, userById(a.userId)?.name, a.text, a.createdAt]);
-  }
-  res.setHeader('Content-Disposition', `attachment; filename="patah-respuestas-${state.id}.csv"`);
-  res.type('text/csv').send('﻿' + rows.map((r) => r.map(esc).join(',')).join('\n'));
-});
-
-app.use(express.static(pub, { maxAge: '1h' }));
-
-// ---------- Difusión ----------
-
-let broadcastTimer = null;
-function broadcast() {
-  // Agrupa cambios seguidos (p. ej. 50 respuestas casi simultáneas) en un solo envío.
-  if (broadcastTimer) return;
-  broadcastTimer = setTimeout(() => {
-    broadcastTimer = null;
-    for (const [, socket] of io.of('/').sockets) {
-      if (socket.data.role === 'participant') socket.emit('state', participantView(userById(socket.data.userId)));
-    }
-    io.to('admins').emit('state', adminView());
-    io.to('displays').emit('state', displayView());
-  }, 60);
-}
-
-function changed() {
-  save();
-  broadcast();
-}
-
-io.on('connection', (socket) => {
-  // ----- Participantes -----
-  socket.on('participant:hello', ({ token } = {}) => {
-    socket.data.role = 'participant';
-    const user = token ? state.users.find((u) => u.token === token) : null;
-    attach(socket, user);
-    socket.emit('state', participantView(user));
+export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
+  const db = openDb(dbFile);
+  const auth = createAuth(db, { secureCookies: PUBLIC_URL.startsWith('https') });
+  const app = express();
+  app.set('trust proxy', 'loopback');
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    next();
   });
+  app.use('/api', express.json({ limit: '1mb' }));
+  app.use('/api', auth.attachUser);
 
-  socket.on('participant:join', ({ name, warmup } = {}, ack) => {
-    const n = clean(name, MAX_NAME);
-    if (!n) return ack?.({ error: 'Escribe tu nombre o apodo.' });
-    const user = {
-      id: newId(), token: crypto.randomBytes(16).toString('hex'), name: n,
-      warmup: clean(warmup, MAX_WARMUP), weight: INITIAL_WEIGHT, timesSelected: 0,
-      joinedAt: new Date().toISOString(),
+  const ok = (fn) => (req, res) => {
+    try {
+      const out = fn(req, res);
+      if (out instanceof Promise) out.catch((e) => fail(res, e));
+    } catch (e) { fail(res, e); }
+  };
+  function fail(res, e) {
+    if (e.status) return res.status(e.status).json({ error: e.message, ...(e.extra || {}) });
+    if (String(e.message).includes('un_solo_retiro_caminante') || String(e.message).includes('participaciones.persona_id')) {
+      return res.status(409).json({ error: 'Esta persona ya fue caminante en otro retiro. Nadie puede ser caminante dos veces.' });
+    }
+    if (String(e.message).includes('personas.num_doc')) {
+      return res.status(409).json({ error: 'Ya existe una persona con ese número de documento.' });
+    }
+    console.error(e);
+    res.status(500).json({ error: 'Error inesperado del servidor' });
+  }
+  const httpError = (status, message) => Object.assign(new Error(message), { status });
+  const log = (req, accion, entidad, id, detalle = '') =>
+    db.prepare('INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalle) VALUES (?, ?, ?, ?, ?)')
+      .run(req.user?.id ?? null, accion, entidad, id ?? null, typeof detalle === 'string' ? detalle : JSON.stringify(detalle));
+
+  // ---------- Permisos ----------
+  const enAlcance = (req, parroquiaId) => req.scope === null || req.scope.includes(Number(parroquiaId));
+  const puedeCiudad = (req, ciudadId) => req.user.rol === 'admin' || (req.user.rol === 'ciudad' && req.user.ciudad_id === Number(ciudadId));
+  // Condición SQL: personas de mis parroquias o que participaron en retiros de mis parroquias.
+  function filtroPersonas(req, alias = 'p') {
+    if (req.scope === null) return { sql: '1=1', args: [] };
+    const marks = req.scope.map(() => '?').join(',') || 'NULL';
+    return {
+      sql: `(${alias}.parroquia_id IN (${marks}) OR EXISTS (SELECT 1 FROM participaciones x JOIN retiros xr ON xr.id = x.retiro_id
+             WHERE x.persona_id = ${alias}.id AND xr.parroquia_id IN (${marks})))`,
+      args: [...req.scope, ...req.scope],
     };
-    state.users.push(user);
-    socket.data.role = 'participant';
-    attach(socket, user);
-    ack?.({ token: user.token });
-    changed();
-  });
+  }
+  function personaVisible(req, id) {
+    const f = filtroPersonas(req);
+    return db.prepare(`SELECT p.* FROM personas p WHERE p.id = ? AND ${f.sql}`).get(id, ...f.args);
+  }
+  function retiroVisible(req, id) {
+    const r = db.prepare(`SELECT r.*, c.nombre AS ciudad, c.moneda, pq.nombre AS parroquia FROM retiros r
+      JOIN ciudades c ON c.id = r.ciudad_id JOIN parroquias pq ON pq.id = r.parroquia_id WHERE r.id = ?`).get(id);
+    if (!r || !enAlcance(req, r.parroquia_id)) throw httpError(404, 'Retiro no encontrado');
+    return { ...r, config: JSON.parse(r.config) };
+  }
 
-  socket.on('participant:answer', ({ situationId, text } = {}, ack) => {
-    const user = userById(socket.data.userId);
-    const t = clean(text, MAX_ANSWER);
-    if (!user) return ack?.({ error: 'Tu registro no existe. Vuelve a ingresar.' });
-    if (!t) return ack?.({ error: 'Escribe una respuesta.' });
-    if (!state.acceptingAnswers || situationId !== state.activeSituationId)
-      return ack?.({ error: 'Esta pregunta ya se cerró.' });
-    if (findAnswer(user.id, situationId, state.currentPhase)) return ack?.({ ok: true });
-    state.answers.push({
-      id: newId(), situationId, userId: user.id, phase: state.currentPhase, text: t, createdAt: new Date().toISOString(),
-    });
-    ack?.({ ok: true });
-    changed();
-  });
+  // ---------- Sesión ----------
+  const hayUsuarios = () => db.prepare('SELECT COUNT(*) AS n FROM usuarios').get().n > 0;
 
-  // ----- Pantalla de proyección -----
-  socket.on('display:hello', () => {
-    socket.data.role = 'display';
-    socket.join('displays');
-    socket.emit('state', displayView());
-  });
+  app.get('/api/estado', ok((req, res) => {
+    res.json({ usuario: req.user || null, necesitaConfiguracion: !hayUsuarios() });
+  }));
 
-  // ----- Moderadores (varios a la vez, con PIN compartido) -----
-  socket.on('admin:auth', ({ pin } = {}, ack) => {
-    if (String(pin) !== ADMIN_PIN) return ack?.({ error: 'PIN incorrecto' });
-    socket.data.role = 'admin';
-    socket.join('admins');
-    ack?.({ ok: true });
-    broadcast(); // actualiza el contador de moderadores en todos los paneles
-  });
+  app.post('/api/configuracion-inicial', loginLimiter(), ok((req, res) => {
+    if (hayUsuarios()) throw httpError(409, 'La app ya está configurada');
+    const { nombre, email, password } = req.body || {};
+    validarUsuario({ nombre, email, password, rol: 'admin' });
+    const id = Number(db.prepare(`INSERT INTO usuarios (nombre, email, pass_hash, rol) VALUES (?, ?, ?, 'admin')`)
+      .run(limpiar(nombre, 80), limpiar(email, 120).toLowerCase(), hashPassword(password)).lastInsertRowid);
+    auth.startSession(res, id);
+    res.json({ ok: true });
+  }));
 
-  const adminAction = (name, fn) =>
-    socket.on(name, (payload = {}, ack) => {
-      if (socket.data.role !== 'admin') return ack?.({ error: 'No autorizado' });
-      const result = fn(payload);
-      if (result?.error) return ack?.(result);
-      ack?.(result || { ok: true });
-      changed();
-    });
+  app.post('/api/ingresar', loginLimiter(), ok((req, res) => {
+    const { email, password } = req.body || {};
+    const u = db.prepare('SELECT * FROM usuarios WHERE email = ? AND activo = 1').get(limpiar(email, 120));
+    if (!u || !verifyPassword(password || '', u.pass_hash)) throw httpError(401, 'Correo o contraseña incorrectos');
+    auth.startSession(res, u.id);
+    res.json({ ok: true });
+  }));
 
-  adminAction('admin:setWarmup', ({ text }) => {
-    const t = clean(text, 200);
-    if (!t) return { error: 'La pregunta no puede estar vacía.' };
-    state.warmupQuestion = t;
-  });
+  app.post('/api/salir', ok((req, res) => { auth.endSession(req, res); res.json({ ok: true }); }));
 
-  adminAction('admin:setSpeakersCount', ({ n }) => {
-    state.speakersCount = Math.min(Math.max(parseInt(n, 10) || 1, 1), 20);
-  });
+  app.use('/api', (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Debes iniciar sesión' })));
 
-  adminAction('admin:createSituation', ({ title }) => {
-    if (state.currentPhase !== 1) return { error: 'En la Fase 2 se reutilizan las situaciones de la Fase 1.' };
-    const t = clean(title, 120);
-    if (!t) return { error: 'Escribe el nombre de la situación.' };
-    const s = { id: newId(), order: state.situations.length + 1, title: t, createdAt: new Date().toISOString() };
-    state.situations.push(s);
-    state.activeSituationId = s.id;
-    state.acceptingAnswers = true;
-    state.displayMode = 'situation';
-  });
+  // ---------- Ciudades y parroquias ----------
+  app.get('/api/ciudades', ok((req, res) => {
+    const ciudades = db.prepare('SELECT * FROM ciudades ORDER BY nombre').all();
+    const parroquias = db.prepare(`SELECT pq.*,
+        (SELECT COUNT(*) FROM personas p WHERE p.parroquia_id = pq.id) AS personas,
+        (SELECT COUNT(*) FROM retiros r WHERE r.parroquia_id = pq.id) AS retiros
+      FROM parroquias pq ORDER BY pq.nombre`).all();
+    const out = ciudades
+      .map((c) => ({
+        ...c,
+        config: { ...DEFAULT_CONFIG, ...JSON.parse(c.config) },
+        editable: puedeCiudad(req, c.id),
+        parroquias: parroquias.filter((p) => p.ciudad_id === c.id && enAlcance(req, p.id)),
+      }))
+      .filter((c) => c.parroquias.length || req.user.rol === 'admin');
+    res.json(out);
+  }));
 
-  adminAction('admin:renameSituation', ({ id, title }) => {
-    const s = situationById(id);
-    const t = clean(title, 120);
-    if (!s || !t) return { error: 'Situación no válida.' };
-    s.title = t;
-  });
+  app.post('/api/ciudades', auth.requireAdmin, ok((req, res) => {
+    const nombre = nombrePropio(req.body?.nombre);
+    if (!nombre) throw httpError(400, 'Escribe el nombre de la ciudad');
+    const moneda = limpiar(req.body?.moneda || 'COP', 3).toUpperCase();
+    const id = Number(db.prepare('INSERT INTO ciudades (nombre, moneda, config) VALUES (?, ?, ?)')
+      .run(nombre, moneda, JSON.stringify(DEFAULT_CONFIG)).lastInsertRowid);
+    log(req, 'crear', 'ciudad', id, nombre);
+    res.json({ id });
+  }));
 
-  adminAction('admin:launchSituation', ({ id }) => {
-    const s = situationById(id);
-    if (!s) return { error: 'Situación no encontrada.' };
-    state.activeSituationId = s.id;
-    state.acceptingAnswers = true;
-    state.displayMode = 'situation';
-  });
+  app.put('/api/ciudades/:id', ok((req, res) => {
+    const id = Number(req.params.id);
+    if (!puedeCiudad(req, id)) throw httpError(403, 'No puedes editar esta ciudad');
+    const c = db.prepare('SELECT * FROM ciudades WHERE id = ?').get(id);
+    if (!c) throw httpError(404, 'Ciudad no encontrada');
+    const b = req.body || {};
+    const nombre = b.nombre !== undefined && req.user.rol === 'admin' ? nombrePropio(b.nombre) : c.nombre;
+    const moneda = b.moneda !== undefined ? limpiar(b.moneda, 3).toUpperCase() : c.moneda;
+    const config = b.config !== undefined ? limpiarConfig(b.config) : JSON.parse(c.config);
+    db.prepare('UPDATE ciudades SET nombre = ?, moneda = ?, config = ? WHERE id = ?').run(nombre, moneda, JSON.stringify(config), id);
+    log(req, 'editar', 'ciudad', id);
+    res.json({ ok: true });
+  }));
 
-  adminAction('admin:closeAnswers', () => {
-    state.acceptingAnswers = false;
-  });
+  app.post('/api/ciudades/:id/parroquias', ok((req, res) => {
+    const ciudadId = Number(req.params.id);
+    if (!puedeCiudad(req, ciudadId)) throw httpError(403, 'No puedes agregar parroquias aquí');
+    const nombre = limpiar(req.body?.nombre, 80);
+    if (!nombre) throw httpError(400, 'Escribe el nombre de la parroquia');
+    const id = Number(db.prepare('INSERT INTO parroquias (ciudad_id, nombre) VALUES (?, ?)').run(ciudadId, nombre).lastInsertRowid);
+    log(req, 'crear', 'parroquia', id, nombre);
+    res.json({ id });
+  }));
 
-  adminAction('admin:setPhase', ({ phase }) => {
-    const p = Number(phase) === 2 ? 2 : 1;
-    if (p === 2 && !state.situations.length) return { error: 'Primero crea al menos una situación en la Fase 1.' };
-    state.currentPhase = p;
-    state.activeSituationId = null;
-    state.acceptingAnswers = false;
-    state.lastDraw = null;
-  });
+  app.put('/api/parroquias/:id', ok((req, res) => {
+    const p = db.prepare('SELECT * FROM parroquias WHERE id = ?').get(Number(req.params.id));
+    if (!p || !puedeCiudad(req, p.ciudad_id)) throw httpError(403, 'No puedes editar esta parroquia');
+    const nombre = limpiar(req.body?.nombre, 80);
+    if (!nombre) throw httpError(400, 'Escribe el nombre de la parroquia');
+    db.prepare('UPDATE parroquias SET nombre = ? WHERE id = ?').run(nombre, p.id);
+    log(req, 'editar', 'parroquia', p.id, nombre);
+    res.json({ ok: true });
+  }));
 
-  adminAction('admin:draw', ({ n }) => {
-    const count = Math.min(Math.max(parseInt(n, 10) || state.speakersCount, 1), 20);
-    const candidates = connectedUsers();
-    if (!candidates.length) return { error: 'No hay participantes conectados.' };
-    const picked = weightedDraw(candidates, count);
-    for (const u of picked) {
-      u.weight = SELECTED_WEIGHT;
-      u.timesSelected += 1;
+  app.get('/api/parroquias/:id', ok((req, res) => {
+    const id = Number(req.params.id);
+    if (!enAlcance(req, id)) throw httpError(404, 'Parroquia no encontrada');
+    const p = db.prepare(`SELECT pq.*, c.nombre AS ciudad, c.moneda FROM parroquias pq JOIN ciudades c ON c.id = pq.ciudad_id WHERE pq.id = ?`).get(id);
+    if (!p) throw httpError(404, 'Parroquia no encontrada');
+    const retiros = db.prepare(`SELECT r.*,
+        (SELECT COUNT(*) FROM participaciones pa WHERE pa.retiro_id = r.id AND pa.rol = 'caminante') AS caminantes,
+        (SELECT COUNT(*) FROM participaciones pa WHERE pa.retiro_id = r.id AND pa.rol = 'servidor') AS servidores
+      FROM retiros r WHERE r.parroquia_id = ? ORDER BY r.numero DESC`).all(id);
+    const personas = db.prepare('SELECT COUNT(*) AS n FROM personas WHERE parroquia_id = ?').get(id).n;
+    res.json({ ...p, retiros, personas, editable: puedeCiudad(req, p.ciudad_id) });
+  }));
+
+  // ---------- Personas ----------
+  const MIEMBRO_SQL = `EXISTS (SELECT 1 FROM participaciones m JOIN retiros mr ON mr.id = m.retiro_id
+      WHERE m.persona_id = p.id AND (m.rol = 'servidor' OR mr.estado = 'realizado'))`;
+
+  app.get('/api/personas', ok((req, res) => {
+    const f = filtroPersonas(req);
+    const where = [f.sql];
+    const args = [...f.args];
+    const q = limpiar(req.query.q, 80);
+    if (q) {
+      for (const w of q.split(' ')) {
+        where.push(`(p.nombres || ' ' || p.apellidos || ' ' || p.apodo || ' ' || COALESCE(p.num_doc,'') || ' ' || p.celular) LIKE ?`);
+        args.push(`%${w}%`);
+      }
     }
-    state.lastDraw = {
-      situationId: state.activeSituationId, phase: state.currentPhase,
-      userIds: picked.map((u) => u.id), at: new Date().toISOString(),
+    if (req.query.parroquia) { where.push('p.parroquia_id = ?'); args.push(Number(req.query.parroquia)); }
+    if (req.query.miembro === '1') where.push(MIEMBRO_SQL);
+    if (req.query.retiro) {
+      where.push('EXISTS (SELECT 1 FROM participaciones z WHERE z.persona_id = p.id AND z.retiro_id = ?)');
+      args.push(Number(req.query.retiro));
+    }
+    const limit = Math.min(Number(req.query.limit) || 200, 500);
+    const rows = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo, p.sexo, p.fecha_nac, p.celular, p.parroquia_id,
+        pq.nombre AS parroquia, ${MIEMBRO_SQL} AS miembro,
+        (SELECT r.numero || ' ' || c.nombre FROM participaciones pa JOIN retiros r ON r.id = pa.retiro_id JOIN ciudades c ON c.id = r.ciudad_id
+          WHERE pa.persona_id = p.id AND pa.rol = 'caminante') AS retiro_caminante
+      FROM personas p LEFT JOIN parroquias pq ON pq.id = p.parroquia_id
+      WHERE ${where.join(' AND ')} ORDER BY p.nombres, p.apellidos LIMIT ?`).all(...args, limit);
+    res.json(rows);
+  }));
+
+  app.get('/api/personas/:id', ok((req, res) => {
+    const p = personaVisible(req, Number(req.params.id));
+    if (!p) throw httpError(404, 'Persona no encontrada');
+    const contactos = db.prepare('SELECT nombre, celular, parentesco FROM contactos WHERE persona_id = ? ORDER BY orden').all(p.id);
+    const historial = db.prepare(`SELECT pa.id, pa.rol, pa.estado, pa.sorpresa, r.id AS retiro_id, r.numero, r.estado AS estado_retiro,
+        r.fecha_inicio, c.nombre AS ciudad, pq.nombre AS parroquia
+      FROM participaciones pa JOIN retiros r ON r.id = pa.retiro_id JOIN ciudades c ON c.id = r.ciudad_id
+      JOIN parroquias pq ON pq.id = r.parroquia_id WHERE pa.persona_id = ? ORDER BY r.fecha_inicio DESC, r.id DESC`).all(p.id);
+    res.json({ ...p, contactos, historial });
+  }));
+
+  function leerPersona(b) {
+    const p = {
+      nombres: nombrePropio(b.nombres),
+      apellidos: nombrePropio(b.apellidos),
+      apodo: limpiar(b.apodo, 60),
+      sexo: ['F', 'M'].includes(b.sexo) ? b.sexo : '',
+      fecha_nac: fecha(b.fecha_nac),
+      celular: telefono(b.celular),
+      celular_propio: b.celular_propio === false || b.celular_propio === 0 ? 0 : 1,
+      correo: limpiar(b.correo, 120).toLowerCase(),
+      direccion: limpiar(b.direccion, 200),
+      ciudad_residencia: nombrePropio(b.ciudad_residencia),
+      tipo_doc: tipoDocumento(b.tipo_doc),
+      num_doc: documento(b.num_doc) || null,
+      talla: limpiar(b.talla, 10).toUpperCase(),
+      alergias: limpiar(b.alergias, 300),
+      medicamentos: limpiar(b.medicamentos, 300),
+      padres_separados: b.padres_separados === null || b.padres_separados === undefined || b.padres_separados === '' ? null : (b.padres_separados ? 1 : 0),
+      parroquia_id: b.parroquia_id ? Number(b.parroquia_id) : null,
+      notas: limpiar(b.notas, 1000),
     };
-    state.displayMode = 'draw';
-  });
+    if (!p.nombres) throw httpError(400, 'El nombre es obligatorio');
+    const contactos = (Array.isArray(b.contactos) ? b.contactos : []).slice(0, 5)
+      .map((c) => ({ nombre: nombrePropio(c.nombre), celular: telefono(c.celular), parentesco: nombrePropio(c.parentesco) }))
+      .filter((c) => c.nombre || c.celular);
+    return { p, contactos };
+  }
 
-  adminAction('admin:setDisplayMode', ({ mode }) => {
-    if (!['register', 'situation', 'draw', 'compare'].includes(mode)) return { error: 'Modo no válido.' };
-    state.displayMode = mode;
-  });
+  function guardarContactos(id, contactos) {
+    db.prepare('DELETE FROM contactos WHERE persona_id = ?').run(id);
+    const ins = db.prepare('INSERT INTO contactos (persona_id, nombre, celular, parentesco, orden) VALUES (?, ?, ?, ?, ?)');
+    contactos.forEach((c, i) => ins.run(id, c.nombre, c.celular, c.parentesco, i));
+  }
 
-  adminAction('admin:removeUser', ({ id }) => {
-    state.users = state.users.filter((u) => u.id !== id);
-    state.answers = state.answers.filter((a) => a.userId !== id);
-    for (const [, s] of io.of('/').sockets) if (s.data.userId === id) detach(s);
-  });
+  function revisarDocumento(req, numDoc, idActual = null) {
+    if (!numDoc) return;
+    const otro = db.prepare(`SELECT p.id, c.nombre AS ciudad FROM personas p LEFT JOIN parroquias pq ON pq.id = p.parroquia_id
+      LEFT JOIN ciudades c ON c.id = pq.ciudad_id WHERE p.num_doc = ? AND p.id IS NOT ?`).get(numDoc, idActual);
+    if (!otro) return;
+    const visible = personaVisible(req, otro.id);
+    throw Object.assign(httpError(409, visible
+      ? 'Ya existe una persona con ese documento.'
+      : `Ya existe una persona con ese documento${otro.ciudad ? ` en ${otro.ciudad}` : ''}. Pide a un coordinador de esa ciudad que la vincule.`),
+    { extra: visible ? { personaId: otro.id } : {} });
+  }
 
-  adminAction('admin:resetWeights', () => {
-    for (const u of state.users) u.weight = INITIAL_WEIGHT;
-  });
+  app.post('/api/personas', ok((req, res) => {
+    const { p, contactos } = leerPersona(req.body || {});
+    if (p.parroquia_id && !enAlcance(req, p.parroquia_id)) throw httpError(403, 'No puedes asignar esa parroquia');
+    if (!p.parroquia_id && req.scope?.length === 1) p.parroquia_id = req.scope[0];
+    revisarDocumento(req, p.num_doc);
+    const cols = Object.keys(p);
+    const id = tx(db, () => {
+      const nid = Number(db.prepare(`INSERT INTO personas (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+        .run(...cols.map((k) => p[k])).lastInsertRowid);
+      guardarContactos(nid, contactos);
+      return nid;
+    });
+    log(req, 'crear', 'persona', id);
+    res.json({ id });
+  }));
 
-  adminAction('admin:resetSession', () => {
-    for (const [, s] of io.of('/').sockets) if (s.data.role === 'participant') detach(s);
-    state = freshSession(state);
-  });
+  app.put('/api/personas/:id', ok((req, res) => {
+    const actual = personaVisible(req, Number(req.params.id));
+    if (!actual) throw httpError(404, 'Persona no encontrada');
+    const { p, contactos } = leerPersona(req.body || {});
+    if (p.parroquia_id && p.parroquia_id !== actual.parroquia_id && !enAlcance(req, p.parroquia_id)) {
+      throw httpError(403, 'No puedes asignar esa parroquia');
+    }
+    revisarDocumento(req, p.num_doc, actual.id);
+    const cols = Object.keys(p);
+    tx(db, () => {
+      db.prepare(`UPDATE personas SET ${cols.map((k) => `${k} = ?`).join(', ')}, actualizado = datetime('now') WHERE id = ?`)
+        .run(...cols.map((k) => p[k]), actual.id);
+      guardarContactos(actual.id, contactos);
+    });
+    log(req, 'editar', 'persona', actual.id);
+    res.json({ ok: true });
+  }));
 
-  socket.on('disconnect', () => {
-    detach(socket);
-    broadcast();
-  });
-});
+  // ---------- Retiros ----------
+  app.post('/api/retiros', ok((req, res) => {
+    const b = req.body || {};
+    const pq = db.prepare('SELECT * FROM parroquias WHERE id = ?').get(Number(b.parroquia_id));
+    if (!pq || !enAlcance(req, pq.id)) throw httpError(403, 'No puedes crear retiros en esa parroquia');
+    const ciudad = db.prepare('SELECT * FROM ciudades WHERE id = ?').get(pq.ciudad_id);
+    const siguiente = db.prepare('SELECT COALESCE(MAX(numero), 0) + 1 AS n FROM retiros WHERE ciudad_id = ?').get(ciudad.id).n;
+    const numero = Number(b.numero) || siguiente;
+    if (db.prepare('SELECT 1 FROM retiros WHERE ciudad_id = ? AND numero = ?').get(ciudad.id, numero)) {
+      throw httpError(409, `Ya existe el retiro ${numero} en ${ciudad.nombre}`);
+    }
+    const id = Number(db.prepare(`INSERT INTO retiros (ciudad_id, parroquia_id, numero, fecha_inicio, fecha_fin, lugar, estado, config)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(ciudad.id, pq.id, numero, fecha(b.fecha_inicio), fecha(b.fecha_fin),
+      limpiar(b.lugar, 120), b.estado === 'realizado' ? 'realizado' : 'preparacion',
+      JSON.stringify({ ...DEFAULT_CONFIG, ...JSON.parse(ciudad.config), moneda: ciudad.moneda })).lastInsertRowid);
+    log(req, 'crear', 'retiro', id, `${numero} ${ciudad.nombre}`);
+    res.json({ id });
+  }));
 
-function attach(socket, user) {
-  detach(socket);
-  if (!user) return;
-  socket.data.userId = user.id;
-  if (!liveSockets.has(user.id)) liveSockets.set(user.id, new Set());
-  liveSockets.get(user.id).add(socket.id);
-  broadcast();
+  app.get('/api/retiros/:id', ok((req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    const participantes = db.prepare(`SELECT pa.id, pa.rol, pa.estado, pa.sorpresa, p.id AS persona_id, p.nombres, p.apellidos,
+        p.apodo, p.sexo, p.fecha_nac, p.celular, p.talla, pq.nombre AS parroquia
+      FROM participaciones pa JOIN personas p ON p.id = pa.persona_id LEFT JOIN parroquias pq ON pq.id = p.parroquia_id
+      WHERE pa.retiro_id = ? ORDER BY pa.rol, p.nombres, p.apellidos`).all(r.id);
+    res.json({ ...r, participantes });
+  }));
+
+  app.put('/api/retiros/:id', ok((req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    const b = req.body || {};
+    const numero = Number(b.numero) || r.numero;
+    if (numero !== r.numero && db.prepare('SELECT 1 FROM retiros WHERE ciudad_id = ? AND numero = ?').get(r.ciudad_id, numero)) {
+      throw httpError(409, `Ya existe el retiro ${numero} en ${r.ciudad}`);
+    }
+    db.prepare('UPDATE retiros SET numero = ?, fecha_inicio = ?, fecha_fin = ?, lugar = ?, estado = ?, config = ? WHERE id = ?').run(
+      numero, b.fecha_inicio !== undefined ? fecha(b.fecha_inicio) : r.fecha_inicio,
+      b.fecha_fin !== undefined ? fecha(b.fecha_fin) : r.fecha_fin,
+      b.lugar !== undefined ? limpiar(b.lugar, 120) : r.lugar,
+      b.estado === 'realizado' || b.estado === 'preparacion' ? b.estado : r.estado,
+      JSON.stringify(b.config !== undefined ? { ...limpiarConfig(b.config), moneda: limpiar(b.config.moneda || r.config.moneda, 3).toUpperCase() } : r.config),
+      r.id);
+    log(req, 'editar', 'retiro', r.id);
+    res.json({ ok: true });
+  }));
+
+  app.post('/api/retiros/:id/participantes', ok((req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    const rol = req.body?.rol === 'servidor' ? 'servidor' : 'caminante';
+    const persona = personaVisible(req, Number(req.body?.persona_id));
+    if (!persona) throw httpError(404, 'Persona no encontrada');
+    const id = Number(db.prepare(`INSERT INTO participaciones (persona_id, retiro_id, rol, estado, sorpresa) VALUES (?, ?, ?, 'inscrito', ?)`)
+      .run(persona.id, r.id, rol, req.body?.sorpresa ? 1 : 0).lastInsertRowid);
+    log(req, 'inscribir', 'retiro', r.id, { persona: persona.id, rol });
+    res.json({ id });
+  }));
+
+  function participacionVisible(req, id) {
+    const pa = db.prepare('SELECT * FROM participaciones WHERE id = ?').get(id);
+    if (!pa) throw httpError(404, 'Inscripción no encontrada');
+    retiroVisible(req, pa.retiro_id);
+    return pa;
+  }
+
+  app.put('/api/participaciones/:id', ok((req, res) => {
+    const pa = participacionVisible(req, Number(req.params.id));
+    const b = req.body || {};
+    const estado = ['inscrito', 'confirmado', 'retirado'].includes(b.estado) ? b.estado : pa.estado;
+    const rol = ['caminante', 'servidor'].includes(b.rol) ? b.rol : pa.rol;
+    const sorpresa = b.sorpresa === undefined ? pa.sorpresa : (b.sorpresa ? 1 : 0);
+    db.prepare('UPDATE participaciones SET estado = ?, rol = ?, sorpresa = ? WHERE id = ?').run(estado, rol, sorpresa, pa.id);
+    log(req, 'editar', 'participacion', pa.id);
+    res.json({ ok: true });
+  }));
+
+  app.delete('/api/participaciones/:id', ok((req, res) => {
+    const pa = participacionVisible(req, Number(req.params.id));
+    db.prepare('DELETE FROM participaciones WHERE id = ?').run(pa.id);
+    log(req, 'quitar', 'participacion', pa.id, { persona: pa.persona_id, retiro: pa.retiro_id });
+    res.json({ ok: true });
+  }));
+
+  // ---------- Importar Excel de Google Forms ----------
+  const previas = new Map(); // token -> { retiroId, usuarioId, filas, expira }
+  app.post('/api/importar/vista-previa', express.raw({ type: () => true, limit: '15mb' }), ok(async (req, res) => {
+    const r = retiroVisible(req, Number(req.query.retiro));
+    if (!req.body?.length) throw httpError(400, 'Sube un archivo de Excel (.xlsx)');
+    let excel;
+    try { excel = await leerExcel(req.body); } catch { throw httpError(400, 'No pude leer el archivo. Debe ser un Excel (.xlsx) descargado del formulario.'); }
+    const tipo = ['caminantes', 'servidores'].includes(req.query.tipo) ? req.query.tipo : undefined;
+    let vp;
+    try { vp = vistaPrevia(db, excel, r, tipo); } catch (e) { throw httpError(400, e.message); }
+    const token = crypto.randomBytes(16).toString('hex');
+    for (const [k, v] of previas) if (v.expira < Date.now()) previas.delete(k);
+    previas.set(token, { retiroId: r.id, usuarioId: req.user.id, filas: vp.filas, expira: Date.now() + 30 * 60 * 1000 });
+    res.json({ token, ...vp });
+  }));
+
+  app.post('/api/importar/confirmar', ok((req, res) => {
+    const prev = previas.get(String(req.body?.token));
+    if (!prev || prev.usuarioId !== req.user.id || prev.expira < Date.now()) throw httpError(410, 'La vista previa venció. Sube el archivo otra vez.');
+    const r = retiroVisible(req, prev.retiroId);
+    const excluir = new Set((req.body?.excluir || []).map(Number));
+    const out = confirmarImportacion(db, r, prev.filas.filter((f) => !excluir.has(f.fila)), req.user.id);
+    previas.delete(String(req.body.token));
+    res.json(out);
+  }));
+
+  // ---------- Coordinadores ----------
+  function validarUsuario({ nombre, email, password, rol, ciudad_id, parroquia_id }, nuevo = true) {
+    if (!limpiar(nombre, 80)) throw httpError(400, 'Escribe el nombre');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(limpiar(email, 120))) throw httpError(400, 'Correo inválido');
+    if ((nuevo || password) && String(password || '').length < 8) throw httpError(400, 'La contraseña debe tener al menos 8 caracteres');
+    if (!['admin', 'ciudad', 'parroquia'].includes(rol)) throw httpError(400, 'Rol inválido');
+    if (rol === 'ciudad' && !db.prepare('SELECT 1 FROM ciudades WHERE id = ?').get(Number(ciudad_id))) throw httpError(400, 'Escoge la ciudad');
+    if (rol === 'parroquia' && !db.prepare('SELECT 1 FROM parroquias WHERE id = ?').get(Number(parroquia_id))) throw httpError(400, 'Escoge la parroquia');
+  }
+  const ubicar = (b) => {
+    if (b.rol === 'parroquia') {
+      const pq = db.prepare('SELECT ciudad_id FROM parroquias WHERE id = ?').get(Number(b.parroquia_id));
+      return [pq.ciudad_id, Number(b.parroquia_id)];
+    }
+    if (b.rol === 'ciudad') return [Number(b.ciudad_id), null];
+    return [null, null];
+  };
+
+  app.get('/api/usuarios', auth.requireAdmin, ok((_req, res) => {
+    res.json(db.prepare(`SELECT u.id, u.nombre, u.email, u.rol, u.ciudad_id, u.parroquia_id, u.activo, c.nombre AS ciudad, pq.nombre AS parroquia
+      FROM usuarios u LEFT JOIN ciudades c ON c.id = u.ciudad_id LEFT JOIN parroquias pq ON pq.id = u.parroquia_id ORDER BY u.nombre`).all());
+  }));
+
+  app.post('/api/usuarios', auth.requireAdmin, ok((req, res) => {
+    const b = req.body || {};
+    validarUsuario(b);
+    if (db.prepare('SELECT 1 FROM usuarios WHERE email = ?').get(limpiar(b.email, 120))) throw httpError(409, 'Ya existe un usuario con ese correo');
+    const [ciudadId, parroquiaId] = ubicar(b);
+    const id = Number(db.prepare('INSERT INTO usuarios (nombre, email, pass_hash, rol, ciudad_id, parroquia_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(limpiar(b.nombre, 80), limpiar(b.email, 120).toLowerCase(), hashPassword(b.password), b.rol, ciudadId, parroquiaId).lastInsertRowid);
+    log(req, 'crear', 'usuario', id, b.rol);
+    res.json({ id });
+  }));
+
+  app.put('/api/usuarios/:id', auth.requireAdmin, ok((req, res) => {
+    const u = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(Number(req.params.id));
+    if (!u) throw httpError(404, 'Usuario no encontrado');
+    const b = { ...u, ...req.body };
+    validarUsuario(b, false);
+    if (u.id === req.user.id && (b.rol !== 'admin' || !b.activo)) throw httpError(400, 'No puedes quitarte a ti mismo el acceso de administrador');
+    const [ciudadId, parroquiaId] = ubicar(b);
+    db.prepare('UPDATE usuarios SET nombre = ?, email = ?, rol = ?, ciudad_id = ?, parroquia_id = ?, activo = ? WHERE id = ?')
+      .run(limpiar(b.nombre, 80), limpiar(b.email, 120).toLowerCase(), b.rol, ciudadId, parroquiaId, b.activo ? 1 : 0, u.id);
+    if (req.body.password) db.prepare('UPDATE usuarios SET pass_hash = ? WHERE id = ?').run(hashPassword(req.body.password), u.id);
+    if (!b.activo || req.body.password) db.prepare('DELETE FROM sesiones WHERE usuario_id = ? AND usuario_id <> ?').run(u.id, req.user.id);
+    log(req, 'editar', 'usuario', u.id);
+    res.json({ ok: true });
+  }));
+
+  app.put('/api/mi-contrasena', ok((req, res) => {
+    const u = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(req.user.id);
+    if (!verifyPassword(req.body?.actual || '', u.pass_hash)) throw httpError(400, 'La contraseña actual no es correcta');
+    if (String(req.body?.nueva || '').length < 8) throw httpError(400, 'La nueva contraseña debe tener al menos 8 caracteres');
+    db.prepare('UPDATE usuarios SET pass_hash = ? WHERE id = ?').run(hashPassword(req.body.nueva), u.id);
+    res.json({ ok: true });
+  }));
+
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'No existe' }));
+
+  // ---------- Pantallas ----------
+  app.use(express.static(path.join(__dirname, 'public'), { index: false, maxAge: '1h' }));
+  app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+  return { app, db };
 }
 
-function detach(socket) {
-  const id = socket.data.userId;
-  if (!id) return;
-  liveSockets.get(id)?.delete(socket.id);
-  delete socket.data.userId;
+function limpiarConfig(c = {}) {
+  const n = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v !== null ? Math.max(0, Math.round(Number(v))) : d);
+  const D = DEFAULT_CONFIG;
+  return {
+    edadCaminanteMin: n(c.edadCaminanteMin, D.edadCaminanteMin),
+    edadCaminanteMax: n(c.edadCaminanteMax, D.edadCaminanteMax),
+    edadServidorMin: n(c.edadServidorMin, D.edadServidorMin),
+    edadServidorMax: n(c.edadServidorMax, D.edadServidorMax),
+    cupoCaminantes: n(c.cupoCaminantes, D.cupoCaminantes),
+    cupoServidores: n(c.cupoServidores, D.cupoServidores),
+    valorRetiro: n(c.valorRetiro, 0),
+    prendas: (Array.isArray(c.prendas) ? c.prendas : []).slice(0, 30).map((p) => ({
+      nombre: limpiar(p.nombre, 60),
+      colores: (Array.isArray(p.colores) ? p.colores : String(p.colores || '').split(',')).map((x) => limpiar(x, 30)).filter(Boolean),
+      tallas: (Array.isArray(p.tallas) ? p.tallas : String(p.tallas || '').split(',')).map((x) => limpiar(x, 10).toUpperCase()).filter(Boolean),
+      precio: n(p.precio, 0),
+    })).filter((p) => p.nombre),
+  };
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`PATAH escuchando en http://${HOST}:${PORT}`);
-  if (ADMIN_PIN === 'patah') console.log('Aviso: usa ADMIN_PIN=<tu pin> para cambiar el PIN por defecto de moderador.');
-});
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { app } = createApp();
+  app.listen(PORT, HOST, () => console.log(`PATAH escuchando en http://${HOST}:${PORT}`));
+}

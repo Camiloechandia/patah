@@ -1,0 +1,72 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../server.js';
+
+async function arrancar() {
+  const { app } = createApp({ dbFile: ':memory:' });
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const cliente = () => {
+    let cookie = '';
+    return async (method, url, body) => {
+      const res = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body && JSON.stringify(body) });
+      const sc = res.headers.get('set-cookie');
+      if (sc) cookie = sc.split(';')[0];
+      return { status: res.status, data: await res.json() };
+    };
+  };
+  return { server, cliente };
+}
+
+test('configuración inicial, permisos por parroquia y regla de un solo retiro como caminante', async () => {
+  const { server, cliente } = await arrancar();
+  try {
+    const admin = cliente();
+    assert.equal((await admin('GET', '/api/estado')).data.necesitaConfiguracion, true);
+    assert.equal((await admin('POST', '/api/configuracion-inicial', { nombre: 'Admin', email: 'a@x.co', password: '12345678' })).status, 200);
+    assert.equal((await admin('POST', '/api/configuracion-inicial', { nombre: 'B', email: 'b@x.co', password: '12345678' })).status, 409);
+
+    const ciudades = (await admin('GET', '/api/ciudades')).data;
+    assert.deepEqual(ciudades.map((c) => c.nombre).sort(), ['Bogotá', 'Cúcuta', 'Guatemala', 'Sincelejo']);
+    assert.equal(ciudades.find((c) => c.nombre === 'Guatemala').moneda, 'GTQ');
+    const sincelejo = ciudades.find((c) => c.nombre === 'Sincelejo');
+    const bogota = ciudades.find((c) => c.nombre === 'Bogotá');
+    assert.equal(bogota.parroquias.length, 3);
+    const pqS = sincelejo.parroquias[0].id;
+    const pqB = bogota.parroquias[0].id;
+
+    const r16 = (await admin('POST', '/api/retiros', { parroquia_id: pqS, numero: 16 })).data.id;
+    const rB = (await admin('POST', '/api/retiros', { parroquia_id: pqB })).data.id;
+    const ana = (await admin('POST', '/api/personas', { nombres: 'ana maria', apellidos: 'perez', num_doc: '1.103.506.123', parroquia_id: pqS })).data.id;
+    assert.equal((await admin('POST', '/api/personas', { nombres: 'Otra', num_doc: '1103506123' })).status, 409);
+
+    assert.equal((await admin('POST', `/api/retiros/${r16}/participantes`, { persona_id: ana, rol: 'caminante' })).status, 200);
+    const dos = await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'caminante' });
+    assert.equal(dos.status, 409, 'nadie puede ser caminante dos veces, aunque sea en otra ciudad');
+    assert.equal((await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'servidor' })).status, 200);
+
+    const p = (await admin('GET', `/api/personas/${ana}`)).data;
+    assert.equal(p.nombres, 'Ana Maria');
+    assert.equal(p.num_doc, '1103506123');
+    assert.equal(p.historial.length, 2);
+
+    // Coordinador de Bogotá: ve la persona solo porque sirvió en un retiro de Bogotá; no ve el retiro de Sincelejo.
+    assert.equal((await admin('POST', '/api/usuarios', { nombre: 'Coord', email: 'c@x.co', password: '12345678', rol: 'parroquia', parroquia_id: pqB })).status, 200);
+    const coord = cliente();
+    assert.equal((await coord('POST', '/api/ingresar', { email: 'c@x.co', password: 'mala-clave' })).status, 401);
+    assert.equal((await coord('POST', '/api/ingresar', { email: 'c@x.co', password: '12345678' })).status, 200);
+    assert.equal((await coord('GET', `/api/retiros/${r16}`)).status, 404);
+    assert.equal((await coord('GET', `/api/retiros/${rB}`)).status, 200);
+    assert.equal((await coord('GET', `/api/personas/${ana}`)).status, 200);
+    const visibles = (await coord('GET', '/api/ciudades')).data;
+    assert.equal(visibles.length, 1);
+    assert.equal(visibles[0].parroquias.length, 1);
+    assert.equal((await coord('GET', '/api/usuarios')).status, 403);
+    assert.equal((await coord('PUT', `/api/ciudades/${sincelejo.id}`, { moneda: 'USD' })).status, 403);
+    const solo = (await admin('POST', '/api/personas', { nombres: 'Solo Sincelejo', parroquia_id: pqS })).data.id;
+    assert.equal((await coord('GET', `/api/personas/${solo}`)).status, 404);
+    assert.equal((await cliente()('GET', '/api/personas')).status, 401);
+  } finally {
+    server.close();
+  }
+});

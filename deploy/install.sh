@@ -1,144 +1,125 @@
 #!/usr/bin/env bash
-# Instala PATAH con HTTPS gratis en Ubuntu/Debian u Oracle Linux/RHEL
-# (VM de Oracle Cloud o PC de casa).
+# Instala la app de PATAH con HTTPS gratis en Ubuntu/Debian (Lightsail u otra VM).
 # Uso, desde la carpeta del proyecto:
-#   sudo bash deploy/install.sh patah.vazlia.com TU-PIN
+#   sudo bash deploy/install.sh DOMINIO [PUERTO] [NOMBRE_DEL_SERVICIO]
+# Ejemplos:
+#   sudo bash deploy/install.sh patah.vazlia.com                       # app principal
+#   sudo bash deploy/install.sh prueba.patah.vazlia.com 3001 patah-prueba   # copia de prueba al lado
 set -euo pipefail
 
 DOMAIN="${1:?Falta el dominio, ej. patah.vazlia.com}"
-PIN="${2:?Falta el PIN de moderador}"
+PORT="${2:-3000}"
+SERVICE="${3:-patah}"
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_USER="${SUDO_USER:-$(whoami)}"
 
-if command -v apt-get >/dev/null; then PKG=apt; elif command -v dnf >/dev/null; then PKG=dnf; else
-  echo "Sistema no soportado: se necesita apt (Ubuntu/Debian) o dnf (Oracle Linux/RHEL)"; exit 1; fi
-ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
+command -v apt-get >/dev/null || { echo "Se necesita Ubuntu o Debian (apt)"; exit 1; }
 
-echo "==> Creando memoria swap de 1 GB (evita que una VM pequeña se congele sin RAM)"
+echo "==> Memoria swap de 1 GB (evita que una VM pequeña se congele sin RAM)"
 if [ "$(swapon --show --noheadings | wc -l)" -eq 0 ] && [ ! -f /swapfile ]; then
   fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024
-  chmod 600 /swapfile
-  mkswap /swapfile
-  swapon /swapfile
+  chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
   grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-echo "==> Instalando Node.js 20"
-if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 18 ]; then
-  if [ "$PKG" = apt ]; then
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-    apt-get install -y nodejs
-  else
-    dnf module reset -y nodejs >/dev/null 2>&1 || true
-    if ! { dnf module enable -y nodejs:20 && dnf install -y nodejs npm; }; then
-      curl -fsSL https://rpm.nodesource.com/setup_20.x | bash -
-      dnf install -y nodejs
-    fi
-  fi
+echo "==> Node.js 22 (trae SQLite incluido)"
+NODE_OK=0
+if command -v node >/dev/null; then
+  node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=13)?0:1)' && NODE_OK=1
+fi
+if [ "$NODE_OK" = 0 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y nodejs
 fi
 
-install_caddy_binary() {
-  # Respaldo: binario oficial de Caddy con su propio servicio.
-  curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=$ARCH" -o /usr/bin/caddy
-  chmod +x /usr/bin/caddy
-  command -v restorecon >/dev/null && restorecon /usr/bin/caddy || true
-  id caddy >/dev/null 2>&1 || useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
-  mkdir -p /etc/caddy
-  cat > /etc/systemd/system/caddy.service <<'UNIT'
-[Unit]
-Description=Caddy
-After=network-online.target
-
-[Service]
-User=caddy
-Group=caddy
-ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile
-ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload
-}
-
-echo "==> Instalando Caddy (HTTPS automático)"
+echo "==> Caddy (HTTPS automático)"
 if ! command -v caddy >/dev/null; then
-  if [ "$PKG" = apt ]; then
-    apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
-    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-    apt-get update
-    apt-get install -y caddy
-  else
-    { dnf install -y 'dnf-command(copr)' && dnf copr enable -y @caddy/caddy && dnf install -y caddy; } || install_caddy_binary
-  fi
+  apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update && apt-get install -y caddy
 fi
 
-echo "==> Instalando dependencias de la app"
+echo "==> Dependencias de la app"
 cd "$APP_DIR"
 sudo -u "$APP_USER" npm install --omit=dev --no-audit --no-fund
+sudo -u "$APP_USER" mkdir -p "$APP_DIR/data"
 
-echo "==> Creando el servicio patah"
-cat > /etc/systemd/system/patah.service <<EOF
+NODE_BIN="$(command -v node)"
+echo "==> Servicio $SERVICE en el puerto $PORT"
+cat > "/etc/systemd/system/$SERVICE.service" <<UNIT
 [Unit]
-Description=PATAH actividad en tiempo real
+Description=PATAH ($DOMAIN)
 After=network-online.target
 
 [Service]
 User=$APP_USER
 WorkingDirectory=$APP_DIR
-Environment=PORT=3000
+Environment=PORT=$PORT
 Environment=HOST=127.0.0.1
-Environment=ADMIN_PIN=$PIN
 Environment=PUBLIC_URL=https://$DOMAIN
-ExecStart=$(command -v node) server.js
+ExecStart=$NODE_BIN --disable-warning=ExperimentalWarning server.js
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
-EOF
-systemctl daemon-reload
-systemctl enable --now patah
-systemctl restart patah
+UNIT
 
-echo "==> Configurando Caddy para $DOMAIN"
-cat > /etc/caddy/Caddyfile <<EOF
+echo "==> Respaldo diario de la base de datos (guarda 30 días en data/respaldos)"
+cat > "/etc/systemd/system/$SERVICE-respaldo.service" <<UNIT
+[Unit]
+Description=Respaldo de la base de PATAH ($DOMAIN)
+
+[Service]
+Type=oneshot
+User=$APP_USER
+WorkingDirectory=$APP_DIR
+ExecStart=$NODE_BIN --disable-warning=ExperimentalWarning scripts/respaldo.js
+UNIT
+cat > "/etc/systemd/system/$SERVICE-respaldo.timer" <<UNIT
+[Unit]
+Description=Respaldo diario de PATAH ($DOMAIN)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now "$SERVICE" "$SERVICE-respaldo.timer"
+systemctl restart "$SERVICE"
+
+echo "==> Caddy para $DOMAIN (sin tocar los otros sitios)"
+mkdir -p /etc/caddy/sitios
+touch /etc/caddy/Caddyfile
+grep -q 'import /etc/caddy/sitios/\*' /etc/caddy/Caddyfile || echo 'import /etc/caddy/sitios/*.caddy' >> /etc/caddy/Caddyfile
+# Si el Caddyfile ya tenía este mismo dominio escrito a mano, lo quitamos para no duplicarlo.
+if grep -q "^$DOMAIN {" /etc/caddy/Caddyfile; then
+  cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.antes-$(date +%Y%m%d%H%M%S)"
+  awk -v d="$DOMAIN {" '$0==d{skip=1} !skip{print} skip&&/^}/{skip=0}' /etc/caddy/Caddyfile > /tmp/Caddyfile.nuevo
+  mv /tmp/Caddyfile.nuevo /etc/caddy/Caddyfile
+fi
+cat > "/etc/caddy/sitios/$SERVICE.caddy" <<SITE
 $DOMAIN {
 	encode gzip
-	reverse_proxy 127.0.0.1:3000
+	reverse_proxy 127.0.0.1:$PORT
 }
-EOF
+SITE
+caddy validate --config /etc/caddy/Caddyfile >/dev/null
 systemctl enable caddy >/dev/null 2>&1 || true
 systemctl reload caddy 2>/dev/null || systemctl restart caddy
 
-echo "==> Abriendo puertos 80 y 443 en el firewall de la máquina"
-if command -v firewall-cmd >/dev/null && systemctl is-active --quiet firewalld; then
-  firewall-cmd --permanent --add-service=http --add-service=https
-  firewall-cmd --reload
-elif command -v ufw >/dev/null && ufw status | grep -q active; then
-  ufw allow 80/tcp && ufw allow 443/tcp
-elif command -v iptables >/dev/null; then
-  for p in 80 443; do
-    iptables -C INPUT -p tcp --dport $p -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $p -j ACCEPT
-  done
-  command -v netfilter-persistent >/dev/null && netfilter-persistent save || true
-fi
-# SELinux (Oracle Linux): permite que Caddy se conecte a la app.
-if command -v getenforce >/dev/null && [ "$(getenforce)" = Enforcing ]; then
-  setsebool -P httpd_can_network_connect 1 || true
-fi
+echo "==> Puertos 80 y 443 en el firewall de la máquina"
+if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp && ufw allow 443/tcp; fi
 
 sleep 2
-if curl -fsS -o /dev/null http://127.0.0.1:3000/join; then
+if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/api/estado"; then
   echo
-  echo "Listo. La app corre en la máquina."
-  echo "Jóvenes:      https://$DOMAIN/join"
-  echo "Moderadores:  https://$DOMAIN/admin  (PIN: $PIN)"
-  echo "Proyección:   https://$DOMAIN/display"
-  echo "Si https no abre aún, revisa que el DNS del dominio apunte a esta IP y que los puertos 80/443 estén abiertos en la nube o el router."
+  echo "Listo: https://$DOMAIN"
+  echo "La primera vez que entres te pedirá crear la cuenta del administrador general."
 else
-  echo "La app no respondió. Mira el error con: sudo journalctl -u patah -n 50"
+  echo "La app no respondió. Mira el error con: sudo journalctl -u $SERVICE -n 50"
   exit 1
 fi
