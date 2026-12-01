@@ -329,6 +329,8 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
         p.apodo, p.sexo, p.fecha_nac, p.celular, p.talla, pq.nombre AS parroquia
       FROM participaciones pa JOIN personas p ON p.id = pa.persona_id LEFT JOIN parroquias pq ON pq.id = p.parroquia_id
       WHERE pa.retiro_id = ? ORDER BY pa.rol, p.nombres, p.apellidos`).all(r.id);
+    const datos = new Map(db.prepare('SELECT id, datos FROM participaciones WHERE retiro_id = ?').all(r.id).map((x) => [x.id, JSON.parse(x.datos)]));
+    for (const x of participantes) x.abonado = (datos.get(x.id)?.abonosImportados || []).reduce((a, b) => a + b, 0);
     res.json({ ...r, participantes });
   }));
 

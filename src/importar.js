@@ -166,9 +166,13 @@ export function vistaPrevia(db, { headers, datos }, retiro, tipoForzado) {
     }
     return out;
   });
+  const valorRetiro = Number((typeof retiro.config === 'string' ? JSON.parse(retiro.config) : retiro.config || {}).valorRetiro) || 0;
+  for (const f of filas) { f.abonado = abonado(f); f.pagoCompleto = rol === 'caminante' && !f.error && pagoCompleto(f, retiro); }
   return {
     tipo,
     rol,
+    valorRetiro,
+    pagaronTodo: filas.filter((f) => f.pagoCompleto).length,
     total: filas.length,
     nuevas: filas.filter((f) => !f.error && !f.existente).length,
     existentes: filas.filter((f) => !f.error && f.existente).length,
@@ -179,6 +183,12 @@ export function vistaPrevia(db, { headers, datos }, retiro, tipoForzado) {
 
 const CAMPOS = ['nombres', 'apellidos', 'apodo', 'fecha_nac', 'celular', 'celular_propio', 'correo', 'direccion',
   'ciudad_residencia', 'tipo_doc', 'num_doc', 'talla', 'alergias', 'medicamentos', 'padres_separados'];
+
+export const abonado = (f) => (f.participacion?.datos?.abonosImportados || []).reduce((a, b) => a + b, 0);
+export const pagoCompleto = (f, retiro) => {
+  const valor = Number(JSON.parse(typeof retiro.config === 'string' ? retiro.config : JSON.stringify(retiro.config || {})).valorRetiro) || 0;
+  return valor > 0 && abonado(f) >= valor;
+};
 
 // Guarda las filas aprobadas de la vista previa.
 export function confirmarImportacion(db, retiro, filas, usuarioId) {
@@ -212,10 +222,12 @@ export function confirmarImportacion(db, retiro, filas, usuarioId) {
         f.contactos.forEach((c, i) => insC.run(id, c.nombre, c.celular, c.parentesco, i));
       }
       // Un caminante solo cuenta cuando ya pagó algo; los servidores los confirma el coordinador.
-      const pago = f.rol === 'caminante' && (f.participacion.datos.abonosImportados || []).length > 0;
+      // Solo cuenta quien pagó el valor completo del retiro; con abonos parciales sigue inscrito (se le sigue cobrando).
+      const pago = f.rol === 'caminante' && pagoCompleto(f, retiro);
       const pa = getPa.get(id, retiro.id);
       if (pa) {
-        const estado = pa.estado === 'inscrito' && pago ? 'confirmado' : pa.estado;
+        // Al reimportar, el formulario manda en el pago de los caminantes (salvo a quien se marcó que no va).
+        const estado = f.rol === 'caminante' && pa.estado !== 'retirado' ? (pago ? 'confirmado' : 'inscrito') : pa.estado;
         updPa.run(f.participacion.sorpresa, JSON.stringify({ ...JSON.parse(pa.datos), ...f.participacion.datos }), estado, pa.id);
       } else {
         insPa.run(id, retiro.id, f.rol, pago ? 'confirmado' : 'inscrito', f.participacion.sorpresa, JSON.stringify(f.participacion.datos));

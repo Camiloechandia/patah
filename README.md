@@ -15,7 +15,7 @@ Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 
 - **Reuniones y asistencia.** El coordinador crea la reunión y proyecta un QR que cambia cada 30 segundos. Cada miembro lo escanea y escribe su documento la primera vez; después el celular lo recuerda y basta un toque. Quien no aparece deja sus datos y el coordinador lo aprueba. La lista de respaldo permite marcar a mano.
 - **Ciclo de asistencia.** Va de retiro a retiro y es solo un indicador para escoger servidores.
-- **Solo cuentan los que pagaron.** Llenar el formulario deja a la persona como inscrita; cuenta (cupo y regla de un solo retiro) cuando queda en "Pagó · cuenta".
+- **Solo cuentan los que pagaron todo.** Llenar el formulario o abonar deja a la persona como inscrita (se le sigue cobrando); cuenta (cupo y regla de un solo retiro) cuando pagó el valor completo y queda en "Pagó todo · cuenta". Al reimportar el formulario se recalcula.
 
 Para probar el QR con celulares en tu casa, abre la app con la IP del computador (por ejemplo `http://192.168.1.20:3000`), no con `localhost`, y que el celular esté en el mismo WiFi.
 
