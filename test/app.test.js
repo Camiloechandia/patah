@@ -76,3 +76,55 @@ test('configuración inicial, permisos por parroquia y regla de un solo retiro c
     server.close();
   }
 });
+
+test('reunión: QR, pase, marcar por documento, primera vez y lista de respaldo', async () => {
+  const { server, cliente } = await arrancar();
+  try {
+    const admin = cliente();
+    await admin('POST', '/api/configuracion-inicial', { nombre: 'Admin', email: 'a@x.co', password: '12345678' });
+    const pq = (await admin('GET', '/api/ciudades')).data.find((c) => c.nombre === 'Sincelejo').parroquias[0].id;
+    const miembro = (await admin('POST', '/api/personas', { nombres: 'Luis', apellidos: 'Q', num_doc: '555', parroquia_id: pq, miembro_desde: 'Retiro X' })).data.id;
+    await admin('POST', '/api/personas', { nombres: 'No Miembro', num_doc: '777', parroquia_id: pq });
+    const rid = (await admin('POST', `/api/parroquias/${pq}/reuniones`, { tema: 'Prueba' })).data.id;
+    const qr = (await admin('GET', `/api/reuniones/${rid}/qr`)).data;
+    const token = qr.url.split('/').pop();
+
+    const cel = cliente();
+    assert.equal((await cel('GET', `/api/publico/reunion/${rid}/codigo-falso-1234`)).status, 403);
+    const ini = await cel('GET', `/api/publico/reunion/${rid}/${token}`);
+    assert.equal(ini.status, 200);
+    assert.equal(ini.data.persona, null);
+    const pase = ini.data.pase;
+    assert.equal((await cel('POST', '/api/publico/marcar', { reunion: rid, pase: 'malo.x', documento: '555' })).status, 403);
+    assert.deepEqual((await cel('POST', '/api/publico/marcar', { reunion: rid, pase, documento: '777' })).data, { encontrado: false });
+    const m = await cel('POST', '/api/publico/marcar', { reunion: rid, pase, documento: '555' });
+    assert.equal(m.data.encontrado, true);
+    // El celular queda recordado: la próxima vez un toque.
+    const otra = await cel('GET', `/api/publico/reunion/${rid}/${token}`);
+    assert.equal(otra.data.persona.yaMarco, true);
+
+    const nuevo = cliente();
+    const p2 = (await nuevo('GET', `/api/publico/reunion/${rid}/${token}`)).data.pase;
+    assert.equal((await nuevo('POST', '/api/publico/registro', { reunion: rid, pase: p2, nombres: 'sofia', apellidos: 'ruiz', documento: '999', retiro_texto: 'XII' })).status, 200);
+    const r = (await admin('GET', `/api/reuniones/${rid}`)).data;
+    assert.equal(r.presentes.length, 1);
+    assert.equal(r.pendientes.length, 1);
+    assert.equal(r.secreto, undefined);
+    const ap = await admin('POST', `/api/pendientes/${r.pendientes[0].id}/aprobar`, {});
+    assert.equal(ap.status, 200);
+    assert.equal((await admin('GET', `/api/reuniones/${rid}`)).data.presentes.length, 2);
+    assert.equal((await nuevo('GET', `/api/publico/reunion/${rid}/${token}`)).data.persona.nombre, 'Sofia');
+
+    const lista = (await admin('GET', `/api/reuniones/${rid}/lista`)).data;
+    assert.deepEqual(lista.map((x) => x.nombres).sort(), ['Luis', 'Sofia'], 'la lista de respaldo solo muestra miembros');
+    assert.equal((await admin('DELETE', `/api/reuniones/${rid}/asistencias/${miembro}`)).status, 200);
+    const ciclo = (await admin('GET', `/api/parroquias/${pq}/ciclo`)).data;
+    assert.equal(ciclo.total, 1);
+    assert.equal(ciclo.personas.length, 1);
+
+    await admin('PUT', `/api/reuniones/${rid}`, { abierta: false });
+    assert.equal((await cel('GET', `/api/publico/reunion/${rid}/${token}`)).status, 410);
+  } finally {
+    server.close();
+  }
+});

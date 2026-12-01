@@ -4,7 +4,7 @@ App para los coordinadores de PATAH: organiza a las personas por ciudad y parroq
 
 Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 
-## Qué hay hoy (etapa 1)
+## Qué hay hoy (etapas 1 y 2)
 
 - **Ciudades y parroquias.** Sincelejo, Cúcuta, Guatemala (una parroquia cada una) y Bogotá (Torcoroma, San Juan, Dei Verbum). Cada ciudad tiene su moneda, valor del retiro, edades, cupos y catálogo de prendas.
 - **Personas.** Una sola ficha por persona con datos, salud, contactos de emergencia e historial de retiros. Se reconoce por el número de documento.
@@ -13,7 +13,13 @@ Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 - **Importador.** Sube el Excel de respuestas del formulario de caminantes o de servidores, revisa la vista previa (personas nuevas, ya registradas, errores y avisos) y confirma.
 - **Coordinadores.** Administrador general, coordinador de ciudad y coordinador de parroquia. Cada uno solo ve sus parroquias. Las personas no tienen usuario.
 
-Próximas etapas: reuniones y asistencia con QR, inscripción en línea y pagos, logística (habitaciones, mesas, buses, palancas, autorizaciones) y programa.
+- **Reuniones y asistencia.** El coordinador crea la reunión y proyecta un QR que cambia cada 30 segundos. Cada miembro lo escanea y escribe su documento la primera vez; después el celular lo recuerda y basta un toque. Quien no aparece deja sus datos y el coordinador lo aprueba. La lista de respaldo permite marcar a mano.
+- **Ciclo de asistencia.** Va de retiro a retiro y es solo un indicador para escoger servidores.
+- **Solo cuentan los que pagaron.** Llenar el formulario deja a la persona como inscrita; cuenta (cupo y regla de un solo retiro) cuando queda en "Pagó · cuenta".
+
+Para probar el QR con celulares en tu casa, abre la app con la IP del computador (por ejemplo `http://192.168.1.20:3000`), no con `localhost`, y que el celular esté en el mismo WiFi.
+
+Próximas etapas: inscripción en línea y pagos, logística (habitaciones, mesas, buses, palancas, autorizaciones) y programa.
 
 ## Probarlo en tu computador
 

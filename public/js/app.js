@@ -74,6 +74,8 @@ const rutas = [
   [/^#\/parroquia\/(\d+)$/, vistaParroquia],
   [/^#\/retiro\/(\d+)$/, vistaRetiro],
   [/^#\/retiro\/(\d+)\/importar$/, vistaImportar],
+  [/^#\/parroquia\/(\d+)\/ciclo$/, vistaCiclo],
+  [/^#\/reunion\/(\d+)$/, vistaReunion],
   [/^#\/personas$/, vistaPersonas],
   [/^#\/persona\/nueva$/, () => vistaPersona(null)],
   [/^#\/persona\/(\d+)$/, vistaPersona],
@@ -260,9 +262,28 @@ async function vistaParroquia(id) {
       </tbody></table></div>` : '<p class="empty">Aún no hay retiros. Crea uno o importa los Excel del último retiro.</p>'}
     </section>
     <section class="card">
-      <h2>Reuniones y asistencia</h2>
-      <div class="soon">Llega en la etapa 2: reuniones semanales, asistencia con QR y lista de respaldo.</div>
+      <div class="head"><h2 style="margin:0">Reuniones</h2><span class="spacer"></span>
+        <a class="btn btn-ghost btn-sm" href="#/parroquia/${p.id}/ciclo">📊 Asistencia del ciclo</a>
+        <button class="btn btn-primary btn-sm" id="nuevaReunion">+ Reunión de hoy</button></div>
+      <p class="hint" id="cicloTxt"></p>
+      <div id="reuniones"><p class="empty">Cargando…</p></div>
     </section>`);
+  const rs = await api('GET', `/api/parroquias/${p.id}/reuniones`);
+  $('#cicloTxt').textContent = rs.ciclo.desde
+    ? `Ciclo actual: desde el Retiro ${romano(rs.ciclo.numero)} (${fechaLarga(rs.ciclo.desde)}).`
+    : 'Todavía no hay un retiro con fecha: el ciclo cuenta todas las reuniones.';
+  $('#reuniones').innerHTML = rs.reuniones.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Fecha</th><th>Tema</th><th>Asistentes</th><th></th></tr></thead><tbody>
+    ${rs.reuniones.map((x) => `<tr class="click" data-href="#/reunion/${x.id}"><td>${fechaLarga(x.fecha)}${x.hora ? ` <span class="hint">${esc(x.hora)}</span>` : ''}</td>
+      <td>${esc(x.tema)}</td><td><b>${x.asistentes}</b>${x.pendientes ? ` <span class="tag tag-orange">${x.pendientes} por aprobar</span>` : ''}</td>
+      <td>${x.abierta ? '<span class="tag tag-green">Abierta</span>' : '<span class="tag">Cerrada</span>'}</td></tr>`).join('')}</tbody></table></div>`
+    : '<p class="empty">Aún no hay reuniones. Crea la de hoy y muestra el QR.</p>';
+  $$('#reuniones tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
+  $('#nuevaReunion').onclick = async () => {
+    const tema = prompt('Tema de la reunión (opcional)', '') ?? null;
+    if (tema === null) return;
+    const hoy = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    try { const { id: rid } = await api('POST', `/api/parroquias/${p.id}/reuniones`, { tema, fecha: hoy }); go(`#/reunion/${rid}`); } catch (err) { toast(err.message, true); }
+  };
   $('#nuevo').onclick = () => { $('#fn').hidden = !$('#fn').hidden; };
   $('#fn').onsubmit = async (e) => {
     e.preventDefault();
@@ -472,7 +493,7 @@ async function vistaPersona(id) {
     <div class="crumbs"><a href="#/personas">Personas</a> › ${id ? esc(`${p.nombres} ${p.apellidos}`) : 'Nueva'}</div>
     <div class="head"><h1>${id ? esc(`${p.nombres} ${p.apellidos}`) : 'Nueva persona'}</h1>
       ${p.fecha_nac ? `<span class="tag">${edad(p.fecha_nac)} años</span>` : ''}
-      ${p.historial.some((h) => h.rol === 'servidor' || h.estado_retiro === 'realizado') ? '<span class="tag tag-green">Miembro</span>' : ''}</div>
+      ${p.miembro_desde || p.historial.some((h) => h.rol === 'servidor' || (h.estado === 'confirmado' && h.estado_retiro === 'realizado')) ? '<span class="tag tag-green">Miembro</span>' : ''}</div>
     <form id="f">
       <section class="card"><h2>Datos personales</h2><div class="form-grid">
         <label class="field"><span>Nombres *</span><input class="input" name="nombres" value="${esc(p.nombres)}" required></label>
@@ -488,6 +509,7 @@ async function vistaPersona(id) {
         <label class="field"><span>Dirección</span><input class="input" name="direccion" value="${esc(p.direccion)}"></label>
         <label class="field"><span>Ciudad donde vive</span><input class="input" name="ciudad_residencia" value="${esc(p.ciudad_residencia)}"></label>
         <label class="field"><span>Talla de camiseta</span><input class="input" name="talla" value="${esc(p.talla)}"></label>
+        <label class="field"><span>Hizo el retiro antes de la app</span><input class="input" name="miembro_desde" value="${esc(p.miembro_desde)}" placeholder="Ej. Retiro XII de Sincelejo"></label>
       </div>
       <label class="check"><input type="checkbox" name="celular_propio" ${p.celular_propio ? 'checked' : ''}> El celular es de la persona (no de un acudiente)</label></section>
       <section class="card"><h2>Salud</h2><div class="form-grid">
@@ -508,7 +530,16 @@ async function vistaPersona(id) {
       ${p.historial.map((h) => `<tr class="click" data-href="#/retiro/${h.retiro_id}"><td>${esc(nombreRetiro(h))}</td><td>${esc(h.parroquia)}</td>
         <td>${h.rol === 'caminante' ? '<span class="tag tag-orange">Caminante</span>' : '<span class="tag tag-green">Servidor</span>'}${h.sorpresa ? ' <span class="tag">Sorpresa</span>' : ''}</td><td>${esc(ESTADOS[h.rol][h.estado])}</td></tr>`).join('')}
       </tbody></table>` : '<p class="hint">Todavía no ha participado en retiros.</p>'}
-      <p class="hint">La asistencia a reuniones aparecerá aquí desde la etapa 2.</p></section>` : ''}`);
+      </section>
+      <section class="card"><h2>Asistencia a reuniones</h2><div id="asis"><p class="hint">Cargando…</p></div></section>` : ''}`);
+  if (id) {
+    api('GET', `/api/personas/${id}/asistencia`).then((l) => {
+      $('#asis').innerHTML = l.length ? `<p class="hint">${l.length} reuniones (últimas 100)</p><table class="list"><tbody>${l.map((a) =>
+        `<tr class="click" data-href="#/reunion/${a.id}"><td>${fechaLarga(a.fecha)}</td><td>${esc(a.parroquia)}</td><td>${esc(a.tema)}</td><td class="hint">${a.metodo === 'qr' ? 'QR' : 'Lista'}</td></tr>`).join('')}</tbody></table>`
+        : '<p class="hint">Todavía no ha asistido a reuniones.</p>';
+      $$('#asis tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
+    }).catch(() => {});
+  }
   const bindQuitar = () => $$('.quitar').forEach((b) => { b.onclick = () => b.closest('.contacto').remove(); });
   bindQuitar();
   $('#addContacto').onclick = () => { $('#contactos').insertAdjacentHTML('beforeend', contactoHtml()); bindQuitar(); };
@@ -585,3 +616,147 @@ function vistaCuenta() {
 }
 
 route();
+
+// ---------- Reunión: QR, lista de respaldo y registros por aprobar ----------
+let pollReunion = null;
+async function vistaReunion(id) {
+  clearInterval(pollReunion);
+  cargando();
+  let r = await api('GET', `/api/reuniones/${id}`);
+  let tab = 'presentes';
+  let lista = null;
+  render(`
+    <div class="crumbs"><a href="#/">Inicio</a> › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › Reunión</div>
+    <div class="head"><h1>Reunión del ${fechaLarga(r.fecha)}</h1><span id="estadoTag"></span><span class="spacer"></span>
+      <button class="btn btn-primary" id="verQr">📱 Mostrar QR</button>
+      <button class="btn btn-ghost btn-sm" id="abrirCerrar"></button></div>
+    <form id="fe" class="row" style="margin-bottom:1rem">
+      <input class="input" name="tema" value="${esc(r.tema)}" placeholder="Tema de la reunión" style="flex:1">
+      <input class="input" name="fecha" type="date" value="${esc(r.fecha)}" style="width:auto">
+      <button class="btn btn-ghost btn-sm">Guardar</button></form>
+    <div id="pend"></div>
+    <section class="card">
+      <div class="tabs"><button data-tab="presentes" class="on" id="tabPres"></button><button data-tab="lista">Lista de respaldo</button></div>
+      <div id="cuerpo"></div>
+    </section>
+    <p><button class="btn btn-danger btn-sm" id="borrar">Borrar reunión</button></p>`);
+
+  const pintarCabecera = () => {
+    $('#estadoTag').innerHTML = r.abierta ? '<span class="tag tag-green">Asistencia abierta</span>' : '<span class="tag">Asistencia cerrada</span>';
+    $('#abrirCerrar').textContent = r.abierta ? 'Cerrar asistencia' : 'Abrir asistencia';
+    $('#verQr').disabled = !r.abierta;
+    $('#tabPres').textContent = `Presentes (${r.presentes.length})`;
+  };
+  const pintarPendientes = () => {
+    $('#pend').innerHTML = r.pendientes.length ? `<section class="card" style="border:2px solid var(--orange)">
+      <h2>Por aprobar (${r.pendientes.length})</h2><p class="hint">Escanearon el QR pero no los encontramos. Revisa y aprueba para marcar su asistencia.</p>
+      ${r.pendientes.map((x) => `<div class="row" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+        <div style="flex:1"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b><br><span class="hint">${esc(x.num_doc || 'sin documento')} · ${esc(x.celular)} · ${esc(x.retiro_texto || 'no dijo su retiro')}</span>
+          ${x.coincide ? `<br><span class="tag tag-orange">Parece ser ${esc(x.coincide.nombre)}</span>` : ''}</div>
+        ${x.coincide ? `<button class="btn btn-green btn-sm aprobar" data-id="${x.id}" data-persona="${x.coincide.id}">Es la misma persona</button>` : ''}
+        <button class="btn ${x.coincide ? 'btn-ghost' : 'btn-green'} btn-sm aprobar" data-id="${x.id}">${x.coincide ? 'Es otra: crear ficha' : 'Aprobar y crear ficha'}</button>
+        <button class="btn btn-danger btn-sm descartar" data-id="${x.id}">Descartar</button></div>`).join('')}</section>` : '';
+    $$('.aprobar').forEach((b) => { b.onclick = async () => {
+      try { await api('POST', `/api/pendientes/${b.dataset.id}/aprobar`, { persona_id: b.dataset.persona ? Number(b.dataset.persona) : undefined }); await refrescar(); toast('Aprobado y marcado'); } catch (e) { toast(e.message, true); }
+    }; });
+    $$('.descartar').forEach((b) => { b.onclick = async () => {
+      if (!confirm('¿Descartar este registro?')) return;
+      try { await api('DELETE', `/api/pendientes/${b.dataset.id}`); await refrescar(); } catch (e) { toast(e.message, true); }
+    }; });
+  };
+  const pintarCuerpo = async () => {
+    if (tab === 'presentes') {
+      $('#cuerpo').innerHTML = r.presentes.length ? `<ul class="marcar-lista">${r.presentes.map((x) => `<li class="on" data-id="${x.id}">
+        <span class="box">✓</span><span class="n"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b> ${x.apodo ? `<small>(${esc(x.apodo)})</small>` : ''}</span>
+        <small>${x.metodo === 'qr' ? 'QR' : 'Lista'} · ${new Date(`${x.hora.replace(' ', 'T')}Z`).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })}</small></li>`).join('')}</ul>`
+        : '<p class="empty">Nadie ha marcado todavía. Muestra el QR o usa la lista de respaldo.</p>';
+      $$('#cuerpo li').forEach((li) => { li.onclick = () => alternar(Number(li.dataset.id), true); });
+      return;
+    }
+    $('#cuerpo').innerHTML = `<div class="toolbar"><input class="input" id="q" placeholder="Buscar por nombre, apodo o documento"></div>
+      <p class="hint">Toca un nombre para marcarlo o desmarcarlo. Están ordenados por quienes más vienen en este ciclo.</p><ul class="marcar-lista" id="ul"></ul>`;
+    const cargar = async () => {
+      lista = await api('GET', `/api/reuniones/${id}/lista?q=${encodeURIComponent($('#q')?.value || '')}`);
+      $('#ul').innerHTML = lista.map((x) => `<li class="${x.presente ? 'on' : ''}" data-id="${x.id}"><span class="box">${x.presente ? '✓' : ''}</span>
+        <span class="n"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b> ${x.apodo ? `<small>(${esc(x.apodo)})</small>` : ''}</span><small>${x.ciclo} en el ciclo</small></li>`).join('')
+        || '<li class="hint">No hay miembros con ese nombre. Si es alguien nuevo, créalo en Personas.</li>';
+      $$('#ul li[data-id]').forEach((li) => { li.onclick = () => { const on = li.classList.toggle('on'); li.querySelector('.box').textContent = on ? '✓' : ''; alternar(Number(li.dataset.id), !on); }; });
+    };
+    let t;
+    $('#q').oninput = () => { clearTimeout(t); t = setTimeout(cargar, 250); };
+    cargar();
+  };
+  async function alternar(pid, quitar) {
+    try {
+      if (quitar) await api('DELETE', `/api/reuniones/${id}/asistencias/${pid}`);
+      else await api('POST', `/api/reuniones/${id}/asistencias`, { persona_id: pid });
+      r = await api('GET', `/api/reuniones/${id}`);
+      pintarCabecera();
+      if (tab === 'presentes') pintarCuerpo();
+    } catch (e) { toast(e.message, true); }
+  }
+  async function refrescar() {
+    if (!location.hash.startsWith(`#/reunion/${id}`)) return clearInterval(pollReunion);
+    const antes = `${r.presentes.length}/${r.pendientes.length}`;
+    r = await api('GET', `/api/reuniones/${id}`);
+    pintarCabecera();
+    if (`${r.presentes.length}/${r.pendientes.length}` !== antes) { pintarPendientes(); if (tab === 'presentes') pintarCuerpo(); }
+  }
+  pintarCabecera(); pintarPendientes(); pintarCuerpo();
+  pollReunion = setInterval(() => refrescar().catch(() => {}), 5000);
+
+  $$('.tabs button').forEach((b) => { b.onclick = () => { tab = b.dataset.tab; $$('.tabs button').forEach((x) => x.classList.toggle('on', x === b)); pintarCuerpo(); }; });
+  $('#fe').onsubmit = async (e) => { e.preventDefault(); try { await api('PUT', `/api/reuniones/${id}`, formData(e.target)); toast('Guardado'); } catch (err) { toast(err.message, true); } };
+  $('#abrirCerrar').onclick = async () => { await api('PUT', `/api/reuniones/${id}`, { abierta: !r.abierta }); r.abierta = r.abierta ? 0 : 1; pintarCabecera(); };
+  $('#borrar').onclick = async () => {
+    if (!confirm('¿Borrar esta reunión y su asistencia? No se puede deshacer.')) return;
+    await api('DELETE', `/api/reuniones/${id}`); go(`#/parroquia/${r.parroquia_id}`);
+  };
+  $('#verQr').onclick = () => mostrarQr(id, r);
+}
+
+function mostrarQr(id, r) {
+  const div = document.createElement('div');
+  div.className = 'qr-screen';
+  div.innerHTML = `<button class="btn btn-ghost close" style="color:#fff">✕ Cerrar</button>
+    <h1>${esc(r.parroquia)} · Escanea para marcar tu asistencia</h1>
+    <div class="qr" id="qrImg"></div><div class="bar"><i id="qrBar"></i></div>
+    <div><span class="count" id="qrCount">0</span><div>personas han marcado</div></div>`;
+  document.body.appendChild(div);
+  document.documentElement.requestFullscreen?.().catch(() => {});
+  let vivo = true; let timer;
+  const cerrar = () => { vivo = false; clearTimeout(timer); div.remove(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); };
+  div.querySelector('.close').onclick = cerrar;
+  const ciclo = async () => {
+    if (!vivo) return;
+    try {
+      const q = await api('GET', `/api/reuniones/${id}/qr`);
+      div.querySelector('#qrImg').innerHTML = q.svg;
+      div.querySelector('#qrCount').textContent = q.asistentes;
+      const bar = div.querySelector('#qrBar');
+      bar.style.transition = 'none'; bar.style.width = `${(q.cambiaEnMs / 30000) * 100}%`;
+      requestAnimationFrame(() => { bar.style.transition = `width ${q.cambiaEnMs}ms linear`; bar.style.width = '0%'; });
+      // Se pide de nuevo al cambiar el código, y cada 5 s para actualizar el contador.
+      timer = setTimeout(ciclo, Math.min(q.cambiaEnMs + 300, 5000));
+    } catch (e) { div.querySelector('#qrImg').innerHTML = `<p style="color:#1F2937">${esc(e.message)}</p>`; timer = setTimeout(ciclo, 5000); }
+  };
+  ciclo();
+}
+
+// ---------- Asistencia del ciclo ----------
+async function vistaCiclo(id) {
+  cargando();
+  const [p, c] = await Promise.all([api('GET', `/api/parroquias/${id}`), api('GET', `/api/parroquias/${id}/ciclo`)]);
+  render(`
+    <div class="crumbs"><a href="#/">Inicio</a> › <a href="#/parroquia/${p.id}">${esc(p.nombre)}</a> › Asistencia del ciclo</div>
+    <div class="head"><h1>Asistencia del ciclo</h1></div>
+    <p class="hint">${c.desde ? `Desde el Retiro ${romano(c.numero)} (${fechaLarga(c.desde)})` : 'Sin retiro con fecha: se cuentan todas las reuniones'} · ${c.total} reuniones.
+      Es un indicador más para escoger servidores, no un mínimo.</p>
+    <section class="card table-wrap">${c.personas.length ? `<table class="list"><thead><tr><th>Persona</th><th>Asistencias</th><th></th><th>Última vez</th></tr></thead><tbody>
+      ${c.personas.map((x) => { const pct = c.total ? Math.round((x.asistencias / c.total) * 100) : 0; return `<tr class="click" data-href="#/persona/${x.id}">
+        <td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? ` <span class="hint">(${esc(x.apodo)})</span>` : ''}</td>
+        <td>${x.asistencias} de ${c.total}</td>
+        <td style="width:30%"><div style="background:var(--line);border-radius:4px;height:8px"><div style="width:${pct}%;background:var(--green);height:8px;border-radius:4px"></div></div></td>
+        <td>${fechaLarga(x.ultima)}</td></tr>`; }).join('')}</tbody></table>` : '<p class="empty">Nadie ha asistido en este ciclo todavía.</p>'}</section>`);
+  $$('tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
+}

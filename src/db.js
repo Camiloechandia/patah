@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS personas (
   padres_separados INTEGER,
   parroquia_id INTEGER REFERENCES parroquias(id),
   notas TEXT NOT NULL DEFAULT '',
+  miembro_desde TEXT NOT NULL DEFAULT '',
   creado TEXT NOT NULL DEFAULT (datetime('now')),
   actualizado TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -106,6 +107,44 @@ CREATE TABLE IF NOT EXISTS participaciones (
 -- Solo cuenta quien quedó confirmado (pagó); llenar el formulario no basta.
 DROP INDEX IF EXISTS un_solo_retiro_caminante;
 CREATE UNIQUE INDEX IF NOT EXISTS un_solo_caminante_confirmado ON participaciones(persona_id) WHERE rol = 'caminante' AND estado = 'confirmado';
+CREATE TABLE IF NOT EXISTS reuniones (
+  id INTEGER PRIMARY KEY,
+  parroquia_id INTEGER NOT NULL REFERENCES parroquias(id),
+  fecha TEXT NOT NULL,
+  hora TEXT NOT NULL DEFAULT '',
+  tema TEXT NOT NULL DEFAULT '',
+  abierta INTEGER NOT NULL DEFAULT 1,
+  secreto TEXT NOT NULL,
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS reuniones_parroquia ON reuniones(parroquia_id, fecha);
+CREATE TABLE IF NOT EXISTS asistencias (
+  reunion_id INTEGER NOT NULL REFERENCES reuniones(id) ON DELETE CASCADE,
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  metodo TEXT NOT NULL CHECK (metodo IN ('qr','manual')),
+  hora TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (reunion_id, persona_id)
+);
+CREATE INDEX IF NOT EXISTS asistencias_persona ON asistencias(persona_id);
+-- Quien escanea el QR por primera vez y no aparece: queda pendiente de que un coordinador lo apruebe.
+CREATE TABLE IF NOT EXISTS pendientes (
+  id INTEGER PRIMARY KEY,
+  reunion_id INTEGER NOT NULL REFERENCES reuniones(id) ON DELETE CASCADE,
+  nombres TEXT NOT NULL,
+  apellidos TEXT NOT NULL DEFAULT '',
+  num_doc TEXT NOT NULL DEFAULT '',
+  celular TEXT NOT NULL DEFAULT '',
+  fecha_nac TEXT NOT NULL DEFAULT '',
+  retiro_texto TEXT NOT NULL DEFAULT '',
+  dispositivo TEXT NOT NULL DEFAULT '',
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Celulares que ya marcaron asistencia: la próxima vez basta un toque.
+CREATE TABLE IF NOT EXISTS dispositivos (
+  token TEXT PRIMARY KEY,
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS auditoria (
   id INTEGER PRIMARY KEY,
   usuario_id INTEGER,
@@ -134,9 +173,16 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   db.exec(SCHEMA);
+  migrar(db);
   const { n } = db.prepare('SELECT COUNT(*) AS n FROM ciudades').get();
   if (n === 0) seed(db);
   return db;
+}
+
+// Columnas agregadas después de la primera versión.
+function migrar(db) {
+  const cols = new Set(db.prepare('PRAGMA table_info(personas)').all().map((c) => c.name));
+  if (!cols.has('miembro_desde')) db.exec("ALTER TABLE personas ADD COLUMN miembro_desde TEXT NOT NULL DEFAULT ''");
 }
 
 function seed(db) {

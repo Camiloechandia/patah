@@ -6,6 +6,7 @@ import express from 'express';
 import { openDb, tx, DEFAULT_CONFIG } from './src/db.js';
 import { createAuth, hashPassword, verifyPassword, loginLimiter } from './src/auth.js';
 import { leerExcel, vistaPrevia, confirmarImportacion } from './src/importar.js';
+import { rutasPublicas, rutasPrivadas, MIEMBRO_SQL as miembroSql } from './src/reuniones.js';
 import { limpiar, nombrePropio, telefono, documento, tipoDocumento, fecha } from './src/normalizar.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -102,6 +103,8 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
 
   app.post('/api/salir', ok((req, res) => { auth.endSession(req, res); res.json({ ok: true }); }));
 
+  rutasPublicas(app, { db, ok, httpError, limiter: loginLimiter({ max: 900, windowMs: 10 * 60 * 1000 }) });
+
   app.use('/api', (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Debes iniciar sesión' })));
 
   // ---------- Ciudades y parroquias ----------
@@ -180,8 +183,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   }));
 
   // ---------- Personas ----------
-  const MIEMBRO_SQL = `EXISTS (SELECT 1 FROM participaciones m JOIN retiros mr ON mr.id = m.retiro_id
-      WHERE m.persona_id = p.id AND m.estado = 'confirmado' AND (m.rol = 'servidor' OR mr.estado = 'realizado'))`;
+  const MIEMBRO_SQL = miembroSql('p');
 
   app.get('/api/personas', ok((req, res) => {
     const f = filtroPersonas(req);
@@ -241,6 +243,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
       padres_separados: b.padres_separados === null || b.padres_separados === undefined || b.padres_separados === '' ? null : (b.padres_separados ? 1 : 0),
       parroquia_id: b.parroquia_id ? Number(b.parroquia_id) : null,
       notas: limpiar(b.notas, 1000),
+      miembro_desde: limpiar(b.miembro_desde, 80),
     };
     if (!p.nombres) throw httpError(400, 'El nombre es obligatorio');
     const contactos = (Array.isArray(b.contactos) ? b.contactos : []).slice(0, 5)
@@ -471,10 +474,13 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     res.json({ ok: true });
   }));
 
+  rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaVisible });
+
   app.use('/api', (_req, res) => res.status(404).json({ error: 'No existe' }));
 
   // ---------- Pantallas ----------
   app.use(express.static(path.join(__dirname, 'public'), { index: false, maxAge: '1h' }));
+  app.get('/a/:rid/:token', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'asistir.html')));
   app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
   return { app, db };
