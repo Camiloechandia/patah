@@ -573,7 +573,8 @@ async function panelMesas(r) {
       const s = visibles.filter((x) => x.rol === 'servidor' && x.mesa === n);
       const edades = c.map((x) => x.edad).filter((e) => e !== null);
       return `<div class="mesa card"><h3>Mesa ${n} <span class="hint">${c.length} caminantes${edades.length ? ` · ${Math.min(...edades)}–${Math.max(...edades)} años` : ''} · ${c.filter((x) => x.sexo === 'F').length}M ${c.filter((x) => x.sexo === 'M').length}H</span></h3>
-        <p class="sub">Soportes${s.length < d.soportesPorMesa ? ` <span class="tag tag-orange">faltan ${d.soportesPorMesa - s.length}</span>` : ''}</p><ul>${s.map(fila).join('') || '<li class="hint">—</li>'}</ul>
+        <p class="sub">Soportes${s.length < d.soportesPorMesa ? ` <span class="tag tag-orange">faltan ${d.soportesPorMesa - s.length}</span>` : ''}</p><ul>${s.map(fila).join('')}</ul>
+        <input class="input addSoporte no-print" data-mesa="${n}" list="listaServidores" placeholder="+ Añadir soporte: escribe el nombre…" autocomplete="off">
         <p class="sub">Caminantes</p><ul>${c.map(fila).join('') || '<li class="hint">—</li>'}</ul></div>`;
     }).join('');
     const sinMesa = visibles.filter((x) => !x.mesa && (x.rol === 'caminante' || x.soporte));
@@ -590,7 +591,9 @@ async function panelMesas(r) {
       <p class="hint no-print">La propuesta reparte a los caminantes por edad (la mesa 1 los mayores), mezcla hombres y mujeres, separa hermanos y pone los soportes elegidos abajo. Después mueve a quien quieras con el selector.</p>
       <details class="card no-print"><summary><b>Soportes: ${sop.length} de ${servidores.length} servidores</b> <span class="hint">(se necesitan ${N * d.soportesPorMesa})</span></summary>
         <p class="hint">Marca qué servidores acompañan una mesa. Los demás quedan para logística, cocina, etc.</p>
-        <div class="sexo-grid">${servidores.map((x) => `<label class="check"><input type="checkbox" class="esSoporte" data-id="${x.id}" ${x.soporte ? 'checked' : ''}> ${sexoTag(x)} ${esc(x.nombres)} ${esc(x.apellidos)} <span class="hint">${x.edad ?? ''}</span></label>`).join('')}</div></details>
+        <input class="input" id="filtroSop" placeholder="Escribe un nombre para buscar…" style="margin-bottom:.6rem" autocomplete="off">
+        <div class="sexo-grid" id="gridSop">${servidores.map((x) => `<label class="check" data-q="${esc(`${x.nombres} ${x.apellidos} ${x.apodo || ''}`)}"><input type="checkbox" class="esSoporte" data-id="${x.id}" ${x.soporte ? 'checked' : ''}> ${sexoTag(x)} ${esc(x.nombres)} ${esc(x.apellidos)} <span class="hint">${x.edad ?? ''}</span></label>`).join('')}</div></details>
+      <datalist id="listaServidores">${servidores.map((x) => `<option value="${esc(`${x.nombres} ${x.apellidos}`)}">${x.mesa ? `Mesa ${x.mesa}` : x.soporte ? 'Soporte sin mesa' : ''}</option>`).join('')}</datalist>
       ${sinMesa.length ? `<div class="card no-print"><h3>Sin mesa (${sinMesa.length})</h3><ul class="plana">${sinMesa.map(fila).join('')}</ul></div>` : ''}
       <h2 class="print-only">${esc(nombreRetiro(r))} · Mesas</h2>
       <div class="mesas">${mesas}</div>`;
@@ -612,6 +615,32 @@ async function panelMesas(r) {
     $$('#panel .mover').forEach((s) => { s.onchange = async () => {
       try { await api('PUT', `/api/participaciones/${s.dataset.id}/logistica`, { mesa: s.value || null }); cargar(); } catch (err) { toast(err.message, true); }
     }; });
+    // Buscar servidores por nombre en la lista de soportes.
+    const sinTilde = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    $('#filtroSop').oninput = (e) => {
+      const q = sinTilde(e.target.value.trim());
+      $$('#gridSop label').forEach((l) => { l.hidden = !!q && !sinTilde(l.dataset.q).includes(q); });
+    };
+    // Añadir soporte desde la mesa escribiendo el nombre.
+    $$('#panel .addSoporte').forEach((inp) => {
+      const elegir = async () => {
+        const v = sinTilde(inp.value.trim());
+        if (!v) return;
+        const nombre = (y) => sinTilde(`${y.nombres} ${y.apellidos}`);
+        const parecidos = servidores.filter((y) => nombre(y).includes(v));
+        const x = servidores.find((y) => nombre(y) === v) || (parecidos.length === 1 ? parecidos[0] : null);
+        if (!x) return;
+        const mesa = Number(inp.dataset.mesa);
+        try {
+          await api('PUT', `/api/participaciones/${x.id}/logistica`, { soporte: true, mesa });
+          toast(x.mesa && x.mesa !== mesa ? `${x.nombres} pasó de la mesa ${x.mesa} a la ${mesa}` : `${x.nombres} es soporte de la mesa ${mesa}`);
+          await cargar();
+          $(`#panel .addSoporte[data-mesa="${mesa}"]`)?.focus();
+        } catch (err) { toast(err.message, true); }
+      };
+      inp.addEventListener('change', elegir);
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); elegir(); } });
+    });
     $$('#panel .esSoporte').forEach((c) => { c.onchange = async () => {
       try { await api('PUT', `/api/participaciones/${c.dataset.id}/logistica`, { soporte: c.checked }); } catch (err) { toast(err.message, true); }
     }; });

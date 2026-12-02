@@ -195,3 +195,5 @@ details > summary { cursor: pointer; }
   .mesas .card { border: 1px solid #ccc; break-inside: avoid; }
 }
 .sexo-grid.scroll { max-height: 260px; overflow-y: auto; padding-right: .3rem; }
+.addSoporte { margin-top: .4rem; font-size: .85rem; padding: .4em .6em; }
+#gridSop label[hidden] { display: none; }

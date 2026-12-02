@@ -509,7 +509,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   app.use('/api', (_req, res) => res.status(404).json({ error: 'No existe' }));
 
   // ---------- Pantallas ----------
-  app.use(express.static(path.join(__dirname, 'public'), { index: false, maxAge: '1h' }));
+  app.use(express.static(path.join(__dirname, 'public'), { index: false, maxAge: 0 }));
   app.get('/inscripcion/:codigo/:rol', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'inscripcion.html')));
   app.get('/a/:rid/:token', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'asistir.html')));
   app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
