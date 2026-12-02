@@ -108,8 +108,7 @@ export function proponerMesas(db, retiro, { rehacer = false, incluirInscritos = 
 }
 
 // ---------- Habitaciones ----------
-// Nunca mezcla hombres con mujeres ni caminantes con servidores. Llena cuarto por cuarto en el orden de las mesas,
-// así quienes comparten mesa suelen compartir cuarto. Primero usa los cuartos marcados para cada grupo y luego los libres.
+// Nunca mezcla hombres con mujeres ni caminantes con servidores, y procura que quienes comparten mesa no compartan cuarto. Primero usa los cuartos marcados para cada grupo y luego los libres.
 export function proponerHabitaciones(db, retiro, { rehacer = false, incluirInscritos = false } = {}) {
   const habs = db.prepare('SELECT * FROM habitaciones WHERE retiro_id = ? ORDER BY orden, id').all(retiro.id);
   const todos = personasLogistica(db, retiro).filter((f) => entra(f, incluirInscritos));
@@ -129,7 +128,7 @@ export function proponerHabitaciones(db, retiro, { rehacer = false, incluirInscr
   const llenar = (lista, rol, sexo, soloExactos) => {
     while (lista.length) {
       const f = lista[0];
-      // Preferir un cuarto donde ya esté alguien de su mesa.
+      // Quienes comparten mesa preferiblemente no comparten cuarto: así se conocen más personas.
       const aptos = habs.filter((h) => {
         if (soloExactos ? (h.rol !== rol || h.sexo !== sexo) : ((h.rol && h.rol !== rol) || (h.sexo && h.sexo !== sexo))) return false;
         const o = ocupantes(h);
@@ -138,9 +137,10 @@ export function proponerHabitaciones(db, retiro, { rehacer = false, incluirInscr
         return !g || (g.rol === rol && g.sexo === sexo);
       });
       if (!aptos.length) return;
-      const conMesa = f.mesa && aptos.find((h) => ocupantes(h).some((x) => x.mesa === f.mesa));
-      const empezado = aptos.find((h) => ocupantes(h).length > 0);
-      cuarto.set(f.id, (conMesa || empezado || aptos[0]).id);
+      const sinSuMesa = aptos.filter((h) => !f.mesa || !ocupantes(h).some((x) => x.mesa === f.mesa));
+      const opciones = sinSuMesa.length ? sinSuMesa : aptos;
+      const empezado = opciones.find((h) => ocupantes(h).length > 0);
+      cuarto.set(f.id, (empezado || opciones[0]).id);
       lista.shift();
     }
   };

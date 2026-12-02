@@ -649,7 +649,9 @@ async function panelHabitaciones(r) {
       const avisos = [];
       if (o.length > h.capacidad) avisos.push(`sobran ${o.length - h.capacidad}`);
       if (new Set(o.map((x) => x.sexo)).size > 1) avisos.push('hombres y mujeres');
-      if (new Set(o.map((x) => x.rol)).size > 1) avisos.push('caminantes y servidores');
+      if (new Set(o.map((x) => x.rol)).size > 1) avisos.push('caminantes y servidores juntos');
+      const mesasCam = o.filter((x) => x.rol === 'caminante' && x.mesa).map((x) => x.mesa);
+      if (new Set(mesasCam).size < mesasCam.length) avisos.push('caminantes de la misma mesa');
       return `<div class="hab card ${o.length >= h.capacidad ? 'llena' : ''}"><h3>${esc(h.nombre)} <span class="hint">${o.length}/${h.capacidad}${h.rol || h.sexo ? ` · ${textoPara(h)}` : ''}</span>
           <button class="btn-link editarHab no-print" data-id="${h.id}" title="Editar">✏️</button></h3>
         ${avisos.length ? `<p><span class="tag tag-red">Ojo: ${avisos.join(', ')}</span></p>` : ''}
@@ -680,14 +682,14 @@ async function panelHabitaciones(r) {
         ${d.copiarDe.length ? `<div class="row"><span class="hint">O copia las de otro retiro en la misma casa:</span>
           <select class="input" id="copiarDe" style="width:auto">${d.copiarDe.map((x) => `<option value="${x.id}">Retiro ${romano(x.numero)} · ${esc(x.parroquia)}${x.lugar ? ` · ${esc(x.lugar)}` : ''} (${x.n})</option>`).join('')}</select>
           <button type="button" class="btn btn-ghost btn-sm" id="copiar">Copiar</button></div>` : ''}
-        <p class="hint">Si marcas para quién es cada cuarto (por ejemplo el ala derecha para mujeres), la propuesta lo respeta. Si no, igual nunca mezcla hombres con mujeres ni caminantes con servidores.</p>
+        <p class="hint">Si marcas para quién es cada cuarto (por ejemplo el ala derecha para mujeres), la propuesta lo respeta. Si no, igual la propuesta nunca mezcla hombres con mujeres ni caminantes con servidores.</p>
       </details>
       ${habs.length ? `<div class="toolbar no-print">
         <button class="btn btn-primary btn-sm" id="proponer">Proponer habitaciones</button>
         <button class="btn btn-ghost btn-sm" id="completar" title="Deja quietos a quienes ya tienen cuarto">Ubicar solo a los que faltan</button>
         <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button></div>
         <label class="check no-print"><input type="checkbox" id="inclInscritos" ${incluirInscritosLog ? 'checked' : ''}> Incluir caminantes que aún no han pagado todo</label>
-        <p class="hint no-print">Conviene armar las mesas primero: la propuesta junta en el mismo cuarto a quienes comparten mesa.</p>` : ''}
+        <p class="hint no-print">Conviene armar las mesas primero: la propuesta procura que quienes comparten mesa no compartan cuarto. Puedes mover a quien quieras; si algo no cuadra, el cuarto muestra un aviso.</p>` : ''}
       ${sinCuarto.length && habs.length ? `<div class="card no-print"><h3>Sin cuarto (${sinCuarto.length})</h3><ul class="plana">${sinCuarto.map(fila).join('')}</ul></div>` : ''}
       <h2 class="print-only">${esc(nombreRetiro(r))} · Habitaciones</h2>
       ${alas.map((a) => `${a ? `<h3 class="ala">${esc(a)}</h3>` : ''}<div class="mesas">${habs.filter((h) => h.ala === a).map(tarjeta).join('')}</div>`).join('')}`;
@@ -711,7 +713,22 @@ async function panelHabitaciones(r) {
     if ($('#proponer')) { $('#proponer').onclick = proponer(true); $('#completar').onclick = proponer(false); }
     if ($('#inclInscritos')) $('#inclInscritos').onchange = (e) => { incluirInscritosLog = e.target.checked; cargar(); };
     $$('#panel .mover').forEach((s) => { s.onchange = async () => {
-      try { await api('PUT', `/api/participaciones/${s.dataset.id}/logistica`, { habitacion_id: s.value || null }); cargar(); } catch (err) { toast(err.message, true); }
+      // No se bloquea: solo se avisa, porque a veces hay casos especiales.
+      const x = visibles.find((y) => y.id === Number(s.dataset.id));
+      const otros = visibles.filter((y) => y.habitacion_id === Number(s.value) && y.id !== x.id);
+      const aviso = [];
+      if (s.value) {
+        if (otros.some((y) => y.rol !== x.rol)) aviso.push('queda un caminante con un servidor');
+        if (otros.some((y) => y.sexo && x.sexo && y.sexo !== x.sexo)) aviso.push('quedan hombres y mujeres juntos');
+        if (x.rol === 'caminante' && x.mesa && otros.some((y) => y.rol === 'caminante' && y.mesa === x.mesa)) aviso.push(`ya hay alguien de la mesa ${x.mesa}`);
+        const h = habs.find((y) => y.id === Number(s.value));
+        if (h && otros.length >= h.capacidad) aviso.push('el cuarto ya estaba lleno');
+      }
+      try {
+        await api('PUT', `/api/participaciones/${s.dataset.id}/logistica`, { habitacion_id: s.value || null });
+        if (aviso.length) toast(`Ojo: ${aviso.join(', ')}.`, true);
+        cargar();
+      } catch (err) { toast(err.message, true); }
     }; });
     $$('#panel .editarHab').forEach((b) => { b.onclick = () => { const f = $(`form.editHab[data-id="${b.dataset.id}"]`); f.hidden = !f.hidden; }; });
     $$('#panel form.editHab').forEach((f) => { f.onsubmit = async (e) => {
