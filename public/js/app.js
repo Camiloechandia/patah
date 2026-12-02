@@ -304,12 +304,13 @@ async function vistaRetiro(id, tabInicial) {
   const ordenar = (l) => [...l].sort((a, b) => orden[a.estado] - orden[b.estado]);
   const tab = tabInicial || 'caminante';
   const fila = (x) => `<tr class="click ${x.estado === 'retirado' ? 'muted' : ''}" data-persona="${x.persona_id}">
-      <td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? `<br><span class="hint">${esc(x.apodo)}</span>` : ''}</td>
+      <td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? `<br><span class="hint">${esc(x.apodo)}</span>` : ''}
+        ${x.enLinea ? ' <span class="tag" title="Se inscribió con el enlace">En línea</span>' : ''}${x.datosNuevos ? ' <span class="tag tag-orange" title="Ya estaba registrado y envió datos que no reemplazamos. Revisa la ficha.">Revisar datos</span>' : ''}</td>
       <td>${edad(x.fecha_nac)}</td><td>${esc(x.sexo)}</td><td>${esc(x.talla)}</td><td>${esc(x.parroquia || '')}</td>
       ${x.rol === 'caminante' ? `<td>${dinero(x.abonado, r.config.moneda || r.moneda)}${x.abonado < r.config.valorRetiro && x.estado !== 'retirado' ? `<br><span class="hint">debe ${dinero(r.config.valorRetiro - x.abonado, r.config.moneda || r.moneda)}</span>` : ''}</td>` : ''}
       <td>${x.sorpresa ? '<span class="tag tag-orange" title="No contactar al caminante">Sorpresa</span> ' : ''}
         <select class="input estado" data-id="${x.id}" style="width:auto;padding:.2em .5em" onclick="event.stopPropagation()">
-          ${['inscrito', 'confirmado', 'retirado'].map((s) => `<option ${s === x.estado ? 'selected' : ''} value="${s}">${ESTADOS[x.rol][s]}</option>`).join('')}
+          ${['inscrito', 'confirmado', 'retirado'].map((s) => `<option ${s === x.estado ? 'selected' : ''} ${x.rol === 'caminante' && s === 'confirmado' && x.estado !== 'confirmado' ? 'disabled' : ''} value="${s}">${ESTADOS[x.rol][s]}</option>`).join('')}
         </select></td></tr>`;
   render(`
     <div class="crumbs"><a href="#/">Inicio</a> › ${esc(r.ciudad)} › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › Retiro ${romano(r.numero)}</div>
@@ -341,16 +342,26 @@ async function vistaRetiro(id, tabInicial) {
       <div class="stat"><b>${cam.filter((x) => x.sorpresa).length}</b><span>Sorpresas</span></div>
     </div>
     <p class="hint">Un caminante solo cuenta (cupo, mesas, habitaciones y la regla de un solo retiro) cuando pagó el valor completo y queda en "Pagó todo · cuenta". Con abonos parciales sigue inscrito y se le sigue cobrando.</p>
+    <section class="card"><div class="row"><h2 style="flex:1;margin:0">Inscripción en línea</h2>
+      <label class="check" style="margin:0"><input type="checkbox" id="abiertas" ${r.inscripciones ? 'checked' : ''}> Recibiendo inscripciones</label></div>
+      ${r.inscripciones ? `<p class="hint">Comparte estos enlaces por WhatsApp. Reemplazan los Google Forms: lo que llenen llega directo aquí.</p>
+      ${[['c', 'Caminantes'], ['s', 'Servidores']].map(([k, t]) => `<div class="linkbox"><b style="width:6.5rem">${t}</b>
+        <input class="input" readonly value="${esc(`${location.origin}/inscripcion/${r.codigo}/${k}`)}">
+        <button type="button" class="btn btn-ghost btn-sm copiar">Copiar</button></div>`).join('')}`
+        : '<p class="hint">Las inscripciones están cerradas. Quien abra el enlace verá un aviso.</p>'}
+    </section>
     <section class="card">
       <div class="tabs"><button data-tab="caminante" class="${tab === 'caminante' ? 'on' : ''}">Caminantes (${cam.length})</button>
-        <button data-tab="servidor" class="${tab === 'servidor' ? 'on' : ''}">Servidores (${ser.length})</button></div>
-      <div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
+        <button data-tab="servidor" class="${tab === 'servidor' ? 'on' : ''}">Servidores (${ser.length})</button>
+        <button data-tab="cobros" class="${tab === 'cobros' ? 'on' : ''}">Pagos y cobros</button>
+        <button data-tab="prendas" class="${tab === 'prendas' ? 'on' : ''}">Prendas</button></div>
+      ${tab === 'cobros' || tab === 'prendas' ? '<div id="panel"><p class="empty">Cargando…</p></div>' : `<div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
         <a class="btn btn-ghost btn-sm" href="#/persona/nueva">+ Persona nueva</a></div>
       <div id="resultados"></div>
       <div class="table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Edad</th><th>Sexo</th><th>Talla</th><th>Parroquia</th>${tab === 'caminante' ? '<th>Abonado</th>' : ''}<th>Estado</th></tr></thead>
-        <tbody>${ordenar(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="6" class="empty">Nadie todavía. Importa el Excel del formulario o agrega personas.</td></tr>'}</tbody></table></div>
+        <tbody>${ordenar(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="7" class="empty">Nadie todavía. Comparte el enlace de inscripción, importa el Excel o agrega personas.</td></tr>'}</tbody></table></div>`}
     </section>
-    <section class="card"><h2>Próximos módulos</h2><div class="soon">Pagos, prendas, habitaciones, mesas, buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 3 a 5.</div></section>`);
+    <section class="card"><h2>Próximos módulos</h2><div class="soon">Habitaciones, mesas, buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 4 y 5.</div></section>`);
   $('#editar').onclick = () => { $('#fe').hidden = !$('#fe').hidden; };
   $('#fe').onsubmit = async (e) => {
     e.preventDefault();
@@ -359,6 +370,16 @@ async function vistaRetiro(id, tabInicial) {
     try { await api('PUT', `/api/retiros/${r.id}`, { ...d, config }); toast('Retiro guardado'); vistaRetiro(id, tab); } catch (err) { toast(err.message, true); }
   };
   $$('.tabs button').forEach((b) => { b.onclick = () => vistaRetiro(id, b.dataset.tab); });
+  $('#abiertas').onchange = async (e) => {
+    try { await api('PUT', `/api/retiros/${r.id}`, { inscripciones: e.target.checked }); vistaRetiro(id, tab); } catch (err) { toast(err.message, true); }
+  };
+  $$('.copiar').forEach((b) => { b.onclick = async () => {
+    const i = b.previousElementSibling; i.select();
+    try { await navigator.clipboard.writeText(i.value); } catch { document.execCommand('copy'); }
+    toast('Enlace copiado');
+  }; });
+  if (tab === 'cobros') return panelCobros(r, () => vistaRetiro(id, tab));
+  if (tab === 'prendas') return panelPrendas(r, () => vistaRetiro(id, tab));
   $$('tr[data-persona]').forEach((tr) => { tr.onclick = () => go(`#/persona/${tr.dataset.persona}`); });
   $$('.estado').forEach((s) => { s.onchange = async () => {
     try { await api('PUT', `/api/participaciones/${s.dataset.id}`, { estado: s.value }); toast('Estado actualizado'); } catch (err) { toast(err.message, true); }
@@ -379,6 +400,133 @@ async function vistaRetiro(id, tabInicial) {
       }; });
     }, 250);
   };
+}
+
+// ---------- Pagos y cobros ----------
+const hoy = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// Enlace de WhatsApp: celulares de Colombia (10 dígitos) o Guatemala (8 dígitos).
+const whatsapp = (cel, texto) => {
+  const d = String(cel || '').replace(/\D/g, '');
+  if (!d) return '';
+  const n = d.length === 10 ? `57${d}` : d.length === 8 ? `502${d}` : d;
+  return `https://wa.me/${n}?text=${encodeURIComponent(texto)}`;
+};
+
+async function panelCobros(r, recargar) {
+  const c = await api('GET', `/api/retiros/${r.id}/cuentas`);
+  const m = c.moneda;
+  const s = c.resumen;
+  let soloDeben = true;
+  const pintar = () => {
+    const lista = c.personas.filter((x) => !soloDeben || x.debe_retiro > 0 || x.debe_prendas > 0);
+    $('#panel').innerHTML = `
+      <div class="stats">
+        <div class="stat"><b>${dinero(s.recaudadoRetiro, m)}</b><span>Recaudado del retiro</span></div>
+        <div class="stat"><b>${dinero(s.porCobrarRetiro, m)}</b><span>Por cobrar del retiro</span></div>
+        <div class="stat"><b>${dinero(s.recaudadoPrendas, m)}</b><span>Recaudado de prendas</span></div>
+        <div class="stat"><b>${dinero(s.porCobrarPrendas, m)}</b><span>Por cobrar de prendas</span></div>
+      </div>
+      <label class="check"><input type="checkbox" id="soloDeben" ${soloDeben ? 'checked' : ''}> Mostrar solo quienes deben (${c.personas.filter((x) => x.debe_retiro > 0 || x.debe_prendas > 0).length})</label>
+      <div class="table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Retiro</th><th>Prendas</th><th>Cobrar a</th><th></th></tr></thead><tbody>
+      ${lista.map((x) => {
+        const quien = x.sorpresa || !x.celular ? x.acudiente : { nombre: x.nombres.split(' ')[0], celular: x.celular };
+        const deuda = [x.debe_retiro ? `${dinero(x.debe_retiro, m)} del retiro` : '', x.debe_prendas ? `${dinero(x.debe_prendas, m)} de prendas` : ''].filter(Boolean).join(' y ');
+        const msg = `Hola ${quien?.nombre?.split(' ')[0] || ''}, te escribimos de PATAH. ${x.sorpresa || !x.celular ? `Para el retiro de ${x.nombres.split(' ')[0]} queda` : 'Para tu retiro queda'} pendiente ${deuda}. ¡Gracias!`;
+        const wa = deuda && quien?.celular ? whatsapp(quien.celular, msg) : '';
+        return `<tr data-p="${x.id}">
+          <td><a href="#/persona/${x.id}"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b></a><br><span class="hint">${x.rol === 'caminante' ? 'Caminante' : 'Servidor'}${x.sorpresa ? ' · <span class="tag tag-orange">Sorpresa: no llamar al caminante</span>' : ''}</span></td>
+          <td>${x.rol === 'caminante' ? `${dinero(x.pagado_retiro, m)}${x.debe_retiro ? `<br><span class="tag tag-red">debe ${dinero(x.debe_retiro, m)}</span>` : '<br><span class="tag tag-green">al día</span>'}` : '<span class="hint">—</span>'}</td>
+          <td>${x.total_prendas ? `${dinero(x.pagado_prendas, m)} de ${dinero(x.total_prendas, m)}${x.debe_prendas ? `<br><span class="tag tag-red">debe ${dinero(x.debe_prendas, m)}</span>` : ''}` : '<span class="hint">—</span>'}</td>
+          <td>${quien?.celular ? `${esc(quien.nombre || '')}${quien.parentesco ? ` <span class="hint">(${esc(quien.parentesco)})</span>` : ''}<br><span class="hint">${esc(quien.celular)}</span>` : '<span class="hint">Sin celular</span>'}</td>
+          <td style="white-space:nowrap"><button class="btn btn-green btn-sm abonar">+ Pago</button> <button class="btn btn-ghost btn-sm historial">Ver</button>
+            ${wa ? ` <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(wa)}">WhatsApp</a>` : ''}</td></tr>
+          <tr class="detalle" data-for="${x.id}" hidden><td colspan="5"></td></tr>`;
+      }).join('') || '<tr><td colspan="5" class="empty">Nadie debe nada. 🎉</td></tr>'}
+      </tbody></table></div>`;
+    $('#soloDeben').onchange = (e) => { soloDeben = e.target.checked; pintar(); };
+    $$('#panel .abonar').forEach((b) => { b.onclick = () => {
+      const pid = Number(b.closest('tr').dataset.p);
+      const x = c.personas.find((y) => y.id === pid);
+      const det = $(`tr.detalle[data-for="${pid}"]`);
+      det.hidden = false;
+      det.firstElementChild.innerHTML = `<form class="form-grid pago">
+        <label class="field"><span>Valor</span><input class="input" name="valor" type="number" min="1" step="1" required value="${x.debe_retiro || x.debe_prendas || ''}"></label>
+        <label class="field"><span>Concepto</span><select class="input" name="concepto">
+          ${x.rol === 'caminante' ? `<option value="retiro" ${x.debe_retiro || !x.debe_prendas ? 'selected' : ''}>Retiro</option>` : ''}<option value="prendas" ${x.rol !== 'caminante' || (!x.debe_retiro && x.debe_prendas) ? 'selected' : ''}>Prendas</option></select></label>
+        <label class="field"><span>Fecha</span><input class="input" name="fecha" type="date" value="${hoy()}"></label>
+        <label class="field"><span>Medio</span><select class="input" name="medio"><option>Efectivo</option><option>Nequi</option><option>Daviplata</option><option>Transferencia</option><option>Otro</option></select></label>
+        <label class="field"><span>Nota</span><input class="input" name="nota"></label>
+        <div class="field"><span>&nbsp;</span><button class="btn btn-primary">Guardar pago</button></div></form>`;
+      det.querySelector('form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const out = await api('POST', `/api/retiros/${r.id}/pagos`, { ...formData(e.target), persona_id: pid });
+          toast(out.aviso || 'Pago registrado', !!out.aviso);
+          recargar();
+        } catch (err) { toast(err.message, true); }
+      };
+    }; });
+    $$('#panel .historial').forEach((b) => { b.onclick = async () => {
+      const pid = Number(b.closest('tr').dataset.p);
+      const det = $(`tr.detalle[data-for="${pid}"]`);
+      det.hidden = false;
+      const pagos = await api('GET', `/api/retiros/${r.id}/pagos?persona=${pid}`);
+      det.firstElementChild.innerHTML = pagos.length ? `<table class="list"><tbody>${pagos.map((g) => `<tr>
+          <td>${fechaLarga(g.fecha)}</td><td>${g.concepto === 'retiro' ? 'Retiro' : 'Prendas'}</td><td><b>${dinero(g.valor, m)}</b></td>
+          <td class="hint">${esc(g.medio)}${g.nota ? ` · ${esc(g.nota)}` : ''}${g.registro ? ` · registró ${esc(g.registro)}` : ''}</td>
+          <td><button class="btn btn-danger btn-sm borrar" data-id="${g.id}">Borrar</button></td></tr>`).join('')}</tbody></table>`
+        : '<p class="hint">Sin pagos registrados.</p>';
+      $$('.borrar', det).forEach((x) => { x.onclick = async () => {
+        if (!confirm('¿Borrar este pago?')) return;
+        try { await api('DELETE', `/api/pagos/${x.dataset.id}`); toast('Pago borrado'); recargar(); } catch (err) { toast(err.message, true); }
+      }; });
+    }; });
+  };
+  pintar();
+}
+
+async function panelPrendas(r, recargar) {
+  const [d, cuentas] = await Promise.all([api('GET', `/api/retiros/${r.id}/pedidos`), api('GET', `/api/retiros/${r.id}/cuentas`)]);
+  const m = d.moneda;
+  const total = d.totales.reduce((a, x) => a + x.valor, 0);
+  const personas = cuentas.personas;
+  $('#panel').innerHTML = `
+    ${d.prendas.length ? '' : `<p class="notice">Este retiro no tiene prendas en el catálogo. Agrégalas en la configuración de la ciudad (⚙️ Configurar ciudad).</p>`}
+    <h3>Para mandar a hacer</h3>
+    ${d.totales.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Prenda</th><th>Color</th><th>Talla</th><th>Cantidad</th><th>Valor</th></tr></thead><tbody>
+      ${d.totales.map((x) => `<tr><td>${esc(x.prenda)}</td><td>${esc(x.color)}</td><td>${esc(x.talla)}</td><td><b>${x.cantidad}</b></td><td>${dinero(x.valor, m)}</td></tr>`).join('')}
+      <tr><td colspan="3"><b>Total</b></td><td><b>${d.totales.reduce((a, x) => a + x.cantidad, 0)}</b></td><td><b>${dinero(total, m)}</b></td></tr></tbody></table></div>`
+      : '<p class="hint">Nadie ha pedido prendas todavía. Los servidores las piden al inscribirse en línea, o agrégalas aquí.</p>'}
+    ${d.prendas.length ? `<h3>Agregar pedido</h3><form id="fp" class="form-grid">
+      <label class="field"><span>Persona</span><select class="input" name="persona_id" required><option value="">—</option>
+        ${personas.map((x) => `<option value="${x.id}">${esc(x.nombres)} ${esc(x.apellidos)}</option>`).join('')}</select></label>
+      <label class="field"><span>Prenda</span><select class="input" name="prenda">${d.prendas.map((p) => `<option>${esc(p.nombre)}</option>`).join('')}</select></label>
+      <label class="field"><span>Color</span><select class="input" name="color"></select></label>
+      <label class="field"><span>Talla</span><select class="input" name="talla"></select></label>
+      <label class="field"><span>Cantidad</span><input class="input" name="cantidad" type="number" min="1" max="20" value="1"></label>
+      <div class="field"><span>&nbsp;</span><button class="btn btn-primary">Agregar</button></div></form>` : ''}
+    <h3>Pedidos por persona</h3>
+    ${d.pedidos.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Persona</th><th>Prenda</th><th>Color</th><th>Talla</th><th>Cant.</th><th>Valor</th><th></th></tr></thead><tbody>
+      ${d.pedidos.map((x) => `<tr><td><a href="#/persona/${x.persona_id}">${esc(x.nombres)} ${esc(x.apellidos)}</a></td><td>${esc(x.prenda)}</td><td>${esc(x.color)}</td><td>${esc(x.talla)}</td>
+        <td>${x.cantidad}</td><td>${dinero(x.cantidad * x.precio, m)}</td><td><button class="btn btn-danger btn-sm quitarPedido" data-id="${x.id}">Quitar</button></td></tr>`).join('')}
+      </tbody></table></div><p class="hint">Los pagos de prendas se registran en la pestaña Pagos y cobros.</p>` : '<p class="hint">Sin pedidos.</p>'}`;
+  const fp = $('#fp');
+  if (fp) {
+    const opciones = () => {
+      const p = d.prendas.find((x) => x.nombre === fp.prenda.value) || {};
+      fp.color.innerHTML = (p.colores?.length ? p.colores : ['']).map((c) => `<option>${esc(c)}</option>`).join('');
+      fp.talla.innerHTML = (p.tallas?.length ? p.tallas : ['']).map((t) => `<option>${esc(t)}</option>`).join('');
+    };
+    fp.prenda.onchange = opciones; opciones();
+    fp.onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api('POST', `/api/retiros/${r.id}/pedidos`, formData(fp)); toast('Pedido agregado'); recargar(); } catch (err) { toast(err.message, true); }
+    };
+  }
+  $$('#panel .quitarPedido').forEach((b) => { b.onclick = async () => {
+    if (!confirm('¿Quitar este pedido?')) return;
+    try { await api('DELETE', `/api/pedidos/${b.dataset.id}`); toast('Pedido quitado'); recargar(); } catch (err) { toast(err.message, true); }
+  }; });
 }
 
 // ---------- Importar ----------
@@ -536,6 +684,13 @@ async function vistaPersona(id) {
       ${p.historial.map((h) => `<tr class="click" data-href="#/retiro/${h.retiro_id}"><td>${esc(nombreRetiro(h))}</td><td>${esc(h.parroquia)}</td>
         <td>${h.rol === 'caminante' ? '<span class="tag tag-orange">Caminante</span>' : '<span class="tag tag-green">Servidor</span>'}${h.sorpresa ? ' <span class="tag">Sorpresa</span>' : ''}</td><td>${esc(ESTADOS[h.rol][h.estado])}</td></tr>`).join('')}
       </tbody></table>` : '<p class="hint">Todavía no ha participado en retiros.</p>'}
+      ${p.historial.filter((h) => h.datosEnviados || h.mensaje).map((h) => `<div class="notice" style="margin-top:1rem">
+        <b>${esc(nombreRetiro(h))}: ${h.datosEnviados ? 'se inscribió en línea y envió estos datos.' : 'mensaje de la inscripción.'}</b>
+        ${h.datosEnviados ? `<p class="hint">Por seguridad, el enlace público solo llena lo que estaba vacío. Si algo cambió, corrígelo arriba.</p>
+        <table class="list"><tbody>${Object.entries(h.datosEnviados).filter(([k, v]) => k !== 'contactos' && v !== '' && v !== null && String(v) !== String(p[k] ?? ''))
+          .map(([k, v]) => `<tr><td class="hint">${esc(k.replace(/_/g, ' '))}</td><td><b>${esc(v)}</b></td><td class="hint">ahora: ${esc(p[k] ?? '—')}</td></tr>`).join('') || '<tr><td class="hint">Coincide con lo que ya teníamos.</td></tr>'}</tbody></table>
+        ${(h.datosEnviados.contactos || []).length ? `<p class="hint">Contactos que envió: ${h.datosEnviados.contactos.map((c) => `${esc(c.nombre)} ${esc(c.celular)}${c.parentesco ? ` (${esc(c.parentesco)})` : ''}`).join(' · ')}</p>` : ''}` : ''}
+        ${h.mensaje ? `<p>Mensaje: “${esc(h.mensaje)}”</p>` : ''}</div>`).join('')}
       </section>
       <section class="card"><h2>Asistencia a reuniones</h2><div id="asis"><p class="hint">Cargando…</p></div></section>` : ''}`);
   if (id) {

@@ -6,6 +6,8 @@ import express from 'express';
 import { openDb, tx, DEFAULT_CONFIG } from './src/db.js';
 import { createAuth, hashPassword, verifyPassword, loginLimiter } from './src/auth.js';
 import { leerExcel, vistaPrevia, confirmarImportacion } from './src/importar.js';
+import { rutasPagos, recalcularEstados } from './src/pagos.js';
+import { rutasInscripcion } from './src/inscripcion.js';
 import { rutasPublicas, rutasPrivadas, MIEMBRO_SQL as miembroSql } from './src/reuniones.js';
 import { limpiar, nombrePropio, telefono, documento, tipoDocumento, fecha } from './src/normalizar.js';
 
@@ -104,6 +106,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   app.post('/api/salir', ok((req, res) => { auth.endSession(req, res); res.json({ ok: true }); }));
 
   rutasPublicas(app, { db, ok, httpError, limiter: loginLimiter({ max: 900, windowMs: 10 * 60 * 1000 }) });
+  rutasInscripcion(app, { db, ok, httpError, limiter: loginLimiter({ max: 300, windowMs: 10 * 60 * 1000 }) });
 
   app.use('/api', (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Debes iniciar sesión' })));
 
@@ -216,10 +219,17 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     const p = personaVisible(req, Number(req.params.id));
     if (!p) throw httpError(404, 'Persona no encontrada');
     const contactos = db.prepare('SELECT nombre, celular, parentesco FROM contactos WHERE persona_id = ? ORDER BY orden').all(p.id);
-    const historial = db.prepare(`SELECT pa.id, pa.rol, pa.estado, pa.sorpresa, r.id AS retiro_id, r.numero, r.estado AS estado_retiro,
+    const historial = db.prepare(`SELECT pa.id, pa.rol, pa.estado, pa.sorpresa, pa.datos, r.id AS retiro_id, r.numero, r.estado AS estado_retiro,
         r.fecha_inicio, c.nombre AS ciudad, pq.nombre AS parroquia
       FROM participaciones pa JOIN retiros r ON r.id = pa.retiro_id JOIN ciudades c ON c.id = r.ciudad_id
       JOIN parroquias pq ON pq.id = r.parroquia_id WHERE pa.persona_id = ? ORDER BY r.fecha_inicio DESC, r.id DESC`).all(p.id);
+    for (const h of historial) {
+      const d = JSON.parse(h.datos || '{}');
+      h.datosEnviados = d.datosEnviados || null;
+      h.enLinea = d.inscripcionEnLinea || null;
+      h.mensaje = d.mensaje || null;
+      delete h.datos;
+    }
     res.json({ ...p, contactos, historial });
   }));
 
@@ -315,10 +325,10 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     if (db.prepare('SELECT 1 FROM retiros WHERE ciudad_id = ? AND numero = ?').get(ciudad.id, numero)) {
       throw httpError(409, `Ya existe el retiro ${numero} en ${ciudad.nombre}`);
     }
-    const id = Number(db.prepare(`INSERT INTO retiros (ciudad_id, parroquia_id, numero, fecha_inicio, fecha_fin, lugar, estado, config)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(ciudad.id, pq.id, numero, fecha(b.fecha_inicio), fecha(b.fecha_fin),
+    const id = Number(db.prepare(`INSERT INTO retiros (ciudad_id, parroquia_id, numero, fecha_inicio, fecha_fin, lugar, estado, config, codigo)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ciudad.id, pq.id, numero, fecha(b.fecha_inicio), fecha(b.fecha_fin),
       limpiar(b.lugar, 120), b.estado === 'realizado' ? 'realizado' : 'preparacion',
-      JSON.stringify({ ...DEFAULT_CONFIG, ...JSON.parse(ciudad.config), moneda: ciudad.moneda })).lastInsertRowid);
+      JSON.stringify({ ...DEFAULT_CONFIG, ...JSON.parse(ciudad.config), moneda: ciudad.moneda }), crypto.randomBytes(9).toString('base64url')).lastInsertRowid);
     log(req, 'crear', 'retiro', id, `${numero} ${ciudad.nombre}`);
     res.json({ id });
   }));
@@ -329,8 +339,14 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
         p.apodo, p.sexo, p.fecha_nac, p.celular, p.talla, pq.nombre AS parroquia
       FROM participaciones pa JOIN personas p ON p.id = pa.persona_id LEFT JOIN parroquias pq ON pq.id = p.parroquia_id
       WHERE pa.retiro_id = ? ORDER BY pa.rol, p.nombres, p.apellidos`).all(r.id);
+    const pagado = new Map(db.prepare(`SELECT persona_id, SUM(valor) AS v FROM pagos WHERE retiro_id = ? AND concepto = 'retiro' GROUP BY persona_id`)
+      .all(r.id).map((x) => [x.persona_id, x.v]));
     const datos = new Map(db.prepare('SELECT id, datos FROM participaciones WHERE retiro_id = ?').all(r.id).map((x) => [x.id, JSON.parse(x.datos)]));
-    for (const x of participantes) x.abonado = (datos.get(x.id)?.abonosImportados || []).reduce((a, b) => a + b, 0);
+    for (const x of participantes) {
+      x.abonado = pagado.get(x.persona_id) || 0;
+      x.enLinea = !!datos.get(x.id)?.inscripcionEnLinea;
+      x.datosNuevos = !!datos.get(x.id)?.datosEnviados;
+    }
     res.json({ ...r, participantes });
   }));
 
@@ -341,13 +357,16 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     if (numero !== r.numero && db.prepare('SELECT 1 FROM retiros WHERE ciudad_id = ? AND numero = ?').get(r.ciudad_id, numero)) {
       throw httpError(409, `Ya existe el retiro ${numero} en ${r.ciudad}`);
     }
-    db.prepare('UPDATE retiros SET numero = ?, fecha_inicio = ?, fecha_fin = ?, lugar = ?, estado = ?, config = ? WHERE id = ?').run(
+    db.prepare('UPDATE retiros SET numero = ?, fecha_inicio = ?, fecha_fin = ?, lugar = ?, estado = ?, config = ?, inscripciones = ? WHERE id = ?').run(
       numero, b.fecha_inicio !== undefined ? fecha(b.fecha_inicio) : r.fecha_inicio,
       b.fecha_fin !== undefined ? fecha(b.fecha_fin) : r.fecha_fin,
       b.lugar !== undefined ? limpiar(b.lugar, 120) : r.lugar,
       b.estado === 'realizado' || b.estado === 'preparacion' ? b.estado : r.estado,
       JSON.stringify(b.config !== undefined ? { ...limpiarConfig(b.config), moneda: limpiar(b.config.moneda || r.config.moneda, 3).toUpperCase() } : r.config),
+      b.inscripciones !== undefined ? (b.inscripciones ? 1 : 0) : r.inscripciones,
       r.id);
+    // Si cambió el valor del retiro, se recalcula quién ya pagó todo.
+    recalcularEstados(db, retiroVisible(req, r.id));
     log(req, 'editar', 'retiro', r.id);
     res.json({ ok: true });
   }));
@@ -378,10 +397,15 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   app.put('/api/participaciones/:id', ok((req, res) => {
     const pa = participacionVisible(req, Number(req.params.id));
     const b = req.body || {};
-    const estado = ['inscrito', 'confirmado', 'retirado'].includes(b.estado) ? b.estado : pa.estado;
+    let estado = ['inscrito', 'confirmado', 'retirado'].includes(b.estado) ? b.estado : pa.estado;
+    if ((b.rol || pa.rol) === 'caminante' && estado === 'confirmado' && pa.estado !== 'confirmado') {
+      throw httpError(400, 'Un caminante pasa solo a "Pagó todo" cuando se registran sus pagos completos. Registra el pago en la pestaña Pagos.');
+    }
+    if ((b.rol || pa.rol) === 'caminante' && estado === 'inscrito' && pa.estado === 'confirmado') estado = 'confirmado';
     const rol = ['caminante', 'servidor'].includes(b.rol) ? b.rol : pa.rol;
     const sorpresa = b.sorpresa === undefined ? pa.sorpresa : (b.sorpresa ? 1 : 0);
     db.prepare('UPDATE participaciones SET estado = ?, rol = ?, sorpresa = ? WHERE id = ?').run(estado, rol, sorpresa, pa.id);
+    if (rol === 'caminante' && estado !== 'retirado') recalcularEstados(db, retiroVisible(req, pa.retiro_id), pa.persona_id);
     log(req, 'editar', 'participacion', pa.id);
     res.json({ ok: true });
   }));
@@ -477,11 +501,13 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   }));
 
   rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaVisible });
+  rutasPagos(app, { db, ok, httpError, log, retiroVisible });
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'No existe' }));
 
   // ---------- Pantallas ----------
   app.use(express.static(path.join(__dirname, 'public'), { index: false, maxAge: '1h' }));
+  app.get('/inscripcion/:codigo/:rol', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'inscripcion.html')));
   app.get('/a/:rid/:token', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'asistir.html')));
   app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 

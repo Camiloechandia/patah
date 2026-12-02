@@ -146,3 +146,17 @@ table.list tr.warn td { background: var(--yellow-soft); }
 .marcar-lista li.on .box { background: var(--green); border-color: var(--green); }
 .marcar-lista li .n { flex: 1; }
 .marcar-lista li small { color: var(--muted); }
+
+/* Inscripción pública */
+.inscripcion .card { margin-bottom: 1rem; }
+.inscripcion .field { display: block; margin-bottom: .8rem; }
+.opciones { display: flex; gap: 1.2rem; }
+.opciones .check { margin-bottom: 0; }
+.contacto-pub { border: 1px solid var(--line); border-radius: 12px; padding: .6rem .8rem .2rem; margin: 0 0 .8rem; }
+.contacto-pub legend { font-weight: 600; font-size: .9rem; padding: 0 .3rem; }
+.pedido { display: grid; grid-template-columns: 1.3fr 1fr 4.4rem 3.6rem; gap: .4rem; margin-bottom: .4rem; }
+.pedido .input { padding-left: .5em; padding-right: .3em; min-width: 0; }
+.pedido-head { margin-bottom: .1rem; }
+.linkbox { display: flex; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.linkbox input { flex: 1; font-size: .85rem; }
+.tag-red { background: #FDE2E1; color: #B42318; }

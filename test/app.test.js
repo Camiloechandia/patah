@@ -45,8 +45,18 @@ test('configuración inicial, permisos por parroquia y regla de un solo retiro c
     const paB = (await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'caminante' })).data.id;
     assert.ok(paB);
     // Pagó en el 16: ya no puede quedar confirmada como caminante en otro.
-    assert.equal((await admin('PUT', `/api/participaciones/${pa16}`, { estado: 'confirmado' })).status, 200);
-    assert.equal((await admin('PUT', `/api/participaciones/${paB}`, { estado: 'confirmado' })).status, 409, 'nadie puede ser caminante dos veces, aunque sea en otra ciudad');
+    // Nadie pasa a "Pagó todo" a mano: solo con pagos que cubran el valor.
+    assert.equal((await admin('PUT', `/api/participaciones/${pa16}`, { estado: 'confirmado' })).status, 400);
+    assert.equal((await admin('POST', `/api/retiros/${r16}/pagos`, { persona_id: ana, valor: 200000 })).data.aviso, null);
+    let est = (await admin('GET', `/api/retiros/${r16}`)).data.participantes.find((x) => x.id === pa16);
+    assert.equal(est.estado, 'inscrito', 'un abono parcial no cuenta');
+    assert.equal(est.abonado, 200000);
+    await admin('POST', `/api/retiros/${r16}/pagos`, { persona_id: ana, valor: 220000 });
+    assert.equal((await admin('GET', `/api/retiros/${r16}`)).data.participantes.find((x) => x.id === pa16).estado, 'confirmado');
+    // Pagó todo también en Bogotá: queda inscrito allá, con aviso.
+    await admin('PUT', `/api/retiros/${rB}`, { config: { valorRetiro: 100000, moneda: 'COP' } });
+    assert.match((await admin('POST', `/api/retiros/${rB}/pagos`, { persona_id: ana, valor: 100000 })).data.aviso, /otro retiro/);
+    assert.equal((await admin('GET', `/api/retiros/${rB}`)).data.participantes.find((x) => x.id === paB).estado, 'inscrito', 'nadie puede ser caminante dos veces, aunque sea en otra ciudad');
     assert.equal((await admin('DELETE', `/api/participaciones/${paB}`)).status, 200);
     assert.equal((await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'caminante' })).status, 409);
     assert.equal((await admin('POST', `/api/retiros/${rB}/participantes`, { persona_id: ana, rol: 'servidor' })).status, 200);
@@ -127,4 +137,81 @@ test('reunión: QR, pase, marcar por documento, primera vez y lista de respaldo'
   } finally {
     server.close();
   }
+});
+
+test('inscripción en línea, cobros y prendas', async () => {
+  const { server, cliente } = await arrancar();
+  try {
+    const admin = cliente();
+    await admin('POST', '/api/configuracion-inicial', { nombre: 'Admin', email: 'a@x.co', password: '12345678' });
+    const sincelejo = (await admin('GET', '/api/ciudades')).data.find((c) => c.nombre === 'Sincelejo');
+    const rid = (await admin('POST', '/api/retiros', { parroquia_id: sincelejo.parroquias[0].id, numero: 17, fecha_inicio: '2027-06-10' })).data.id;
+    const r = (await admin('GET', `/api/retiros/${rid}`)).data;
+    assert.ok(r.codigo && r.codigo.length >= 6);
+    const publico = cliente();
+    const url = (rol) => `/api/publico/inscripcion/${r.codigo}/${rol}`;
+
+    assert.equal((await publico('GET', url('c'))).status, 410, 'cerradas hasta que el coordinador las abra');
+    await admin('PUT', `/api/retiros/${rid}`, { inscripciones: true });
+    assert.equal((await publico('GET', '/api/publico/inscripcion/nope/c')).status, 404);
+    const info = (await publico('GET', url('s'))).data;
+    assert.equal(info.rol, 'servidor');
+    assert.equal(info.retiro.numero, 17);
+    assert.ok(info.prendas.length > 0);
+    assert.equal((await publico('GET', url('c'))).data.valorRetiro, 420000);
+
+    const base = { nombres: 'luis', apellidos: 'gomez', sexo: 'M', fecha_nac: '2009-03-01', num_doc: '1.100.200.300', celular: '300 123 4567',
+      contactos: [{ nombre: 'marta gomez', celular: '3001112233', parentesco: 'mamá' }], autorizaDatos: true };
+    assert.equal((await publico('POST', url('c'), { ...base, autorizaDatos: false })).status, 400);
+    assert.equal((await publico('POST', url('c'), { ...base, contactos: [] })).status, 400);
+    assert.equal((await publico('POST', url('c'), { ...base, fecha_nac: '1980-01-01' })).status, 400, 'fuera del rango de edad');
+    const ok = await publico('POST', url('c'), { ...base, sorpresa: true });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.nombre, 'Luis');
+    assert.equal(ok.data.nuevo, true);
+
+    // Otra vez con datos distintos: no cambia lo que ya existe, lo deja para revisar.
+    const otra = await publico('POST', url('c'), { ...base, nombres: 'Pedro', celular: '3110000000', talla: 'M' });
+    assert.equal(otra.data.nuevo, false);
+    let ret = (await admin('GET', `/api/retiros/${rid}`)).data;
+    assert.equal(ret.participantes.length, 1);
+    const luis = ret.participantes[0];
+    assert.equal(luis.nombres, 'Luis');
+    assert.equal(luis.talla, 'M', 'sí llena lo que estaba vacío');
+    assert.equal(luis.estado, 'inscrito');
+    assert.ok(luis.enLinea && luis.datosNuevos);
+    const ficha = (await admin('GET', `/api/personas/${luis.persona_id}`)).data;
+    assert.equal(ficha.historial[0].datosEnviados.nombres, 'Pedro');
+    assert.equal(ficha.historial[0].datos, undefined);
+    assert.equal((await publico('POST', url('s'), base)).status, 409, 'ya inscrito como caminante');
+
+    // Servidor con prendas.
+    const s = await publico('POST', url('s'), { ...base, num_doc: '55', fecha_nac: '2000-05-05', nombres: 'Sara', sexo: 'F',
+      pedidos: [{ prenda: 'Camiseta', color: 'Azul', talla: 'm', cantidad: 2 }, { prenda: 'Inventada', cantidad: 1 }] });
+    assert.equal(s.status, 200);
+    assert.equal(s.data.totalPrendas, 60000);
+    const ped = (await admin('GET', `/api/retiros/${rid}/pedidos`)).data;
+    assert.deepEqual(ped.totales.map((x) => [x.prenda, x.color, x.talla, x.cantidad]), [['Camiseta', 'Azul', 'M', 2]]);
+
+    // Cobros: el caminante sorpresa no muestra su celular, se cobra al acudiente.
+    let c = (await admin('GET', `/api/retiros/${rid}/cuentas`)).data;
+    const cl = c.personas.find((x) => x.id === luis.persona_id);
+    assert.equal(cl.celular, '');
+    assert.equal(cl.acudiente.nombre, 'Marta Gomez');
+    assert.equal(cl.debe_retiro, 420000);
+    assert.equal(c.resumen.porCobrarPrendas, 60000);
+    const sara = c.personas.find((x) => x.nombres === 'Sara').id;
+    const g = (await admin('POST', `/api/retiros/${rid}/pagos`, { persona_id: sara, valor: 60000, concepto: 'prendas' })).data.id;
+    await admin('POST', `/api/retiros/${rid}/pagos`, { persona_id: luis.persona_id, valor: 420000 });
+    c = (await admin('GET', `/api/retiros/${rid}/cuentas`)).data;
+    assert.equal(c.resumen.porCobrarPrendas, 0);
+    assert.equal(c.resumen.porCobrarRetiro, 0);
+    assert.equal((await admin('GET', `/api/retiros/${rid}`)).data.participantes.find((x) => x.persona_id === luis.persona_id).estado, 'confirmado');
+    assert.equal((await admin('DELETE', `/api/pagos/${g}`)).status, 200);
+    assert.equal((await admin('GET', `/api/retiros/${rid}/cuentas`)).data.resumen.porCobrarPrendas, 60000);
+
+    // Cerrar inscripciones.
+    await admin('PUT', `/api/retiros/${rid}`, { inscripciones: false });
+    assert.equal((await publico('GET', url('c'))).status, 410);
+  } finally { server.close(); }
 });

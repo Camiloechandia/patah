@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 export const DEFAULT_CONFIG = {
   edadCaminanteMin: 14,
@@ -145,6 +146,32 @@ CREATE TABLE IF NOT EXISTS dispositivos (
   persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
   creado TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Pagos: del retiro (caminantes) y de prendas (cualquiera). medio 'formulario' = importado del Excel.
+CREATE TABLE IF NOT EXISTS pagos (
+  id INTEGER PRIMARY KEY,
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  concepto TEXT NOT NULL CHECK (concepto IN ('retiro','prendas')),
+  valor INTEGER NOT NULL CHECK (valor > 0),
+  fecha TEXT NOT NULL DEFAULT (date('now')),
+  medio TEXT NOT NULL DEFAULT '',
+  nota TEXT NOT NULL DEFAULT '',
+  usuario_id INTEGER,
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS pagos_retiro ON pagos(retiro_id, persona_id);
+CREATE TABLE IF NOT EXISTS pedidos (
+  id INTEGER PRIMARY KEY,
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  prenda TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT '',
+  talla TEXT NOT NULL DEFAULT '',
+  cantidad INTEGER NOT NULL DEFAULT 1 CHECK (cantidad > 0),
+  precio INTEGER NOT NULL DEFAULT 0,
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS pedidos_retiro ON pedidos(retiro_id, persona_id);
 CREATE TABLE IF NOT EXISTS auditoria (
   id INTEGER PRIMARY KEY,
   usuario_id INTEGER,
@@ -183,6 +210,21 @@ export function openDb(file) {
 function migrar(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(personas)').all().map((c) => c.name));
   if (!cols.has('miembro_desde')) db.exec("ALTER TABLE personas ADD COLUMN miembro_desde TEXT NOT NULL DEFAULT ''");
+  const rcols = new Set(db.prepare('PRAGMA table_info(retiros)').all().map((c) => c.name));
+  if (!rcols.has('codigo')) db.exec("ALTER TABLE retiros ADD COLUMN codigo TEXT NOT NULL DEFAULT ''");
+  if (!rcols.has('inscripciones')) db.exec("ALTER TABLE retiros ADD COLUMN inscripciones INTEGER NOT NULL DEFAULT 0");
+  // Código secreto del enlace de inscripción de cada retiro.
+  for (const r of db.prepare("SELECT id FROM retiros WHERE codigo = ''").all()) {
+    db.prepare('UPDATE retiros SET codigo = ? WHERE id = ?').run(randomBytes(9).toString('base64url'), r.id);
+  }
+  // Abonos que venían dentro de la inscripción importada pasan a la tabla de pagos.
+  const viejos = db.prepare(`SELECT pa.id, pa.persona_id, pa.retiro_id, pa.datos FROM participaciones pa
+    WHERE pa.datos LIKE '%abonosImportados%' AND NOT EXISTS (SELECT 1 FROM pagos x WHERE x.retiro_id = pa.retiro_id AND x.persona_id = pa.persona_id AND x.medio = 'formulario')`).all();
+  for (const v of viejos) {
+    (JSON.parse(v.datos).abonosImportados || []).forEach((valor, i) => {
+      if (valor > 0) db.prepare(`INSERT INTO pagos (retiro_id, persona_id, concepto, valor, medio, nota) VALUES (?, ?, 'retiro', ?, 'formulario', ?)`).run(v.retiro_id, v.persona_id, valor, `Abono ${i + 1} del formulario`);
+    });
+  }
 }
 
 function seed(db) {

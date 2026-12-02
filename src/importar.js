@@ -5,6 +5,7 @@ import {
   textoSalud, siNo, ciudadResidencia, partirNombreCompleto,
 } from './normalizar.js';
 import { tx } from './db.js';
+import { recalcularEstados } from './pagos.js';
 
 // Decide qué columna es qué a partir de los encabezados del formulario.
 export function mapearEncabezados(headers) {
@@ -199,6 +200,8 @@ export function confirmarImportacion(db, retiro, filas, usuarioId) {
   const insPa = db.prepare('INSERT INTO participaciones (persona_id, retiro_id, rol, estado, sorpresa, datos) VALUES (?, ?, ?, ?, ?, ?)');
   const updPa = db.prepare('UPDATE participaciones SET sorpresa = ?, datos = ?, estado = ? WHERE id = ?');
   const log = db.prepare('INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalle) VALUES (?, ?, ?, ?, ?)');
+  const delPagosForm = db.prepare(`DELETE FROM pagos WHERE retiro_id = ? AND persona_id = ? AND concepto = 'retiro' AND medio = 'formulario'`);
+  const insPago = db.prepare(`INSERT INTO pagos (retiro_id, persona_id, concepto, valor, medio, nota, usuario_id) VALUES (?, ?, 'retiro', ?, 'formulario', ?, ?)`);
   let creadas = 0; let actualizadas = 0; let confirmados = 0;
   tx(db, () => {
     for (const f of filas) {
@@ -221,19 +224,21 @@ export function confirmarImportacion(db, retiro, filas, usuarioId) {
         delC.run(id);
         f.contactos.forEach((c, i) => insC.run(id, c.nombre, c.celular, c.parentesco, i));
       }
-      // Un caminante solo cuenta cuando ya pagó algo; los servidores los confirma el coordinador.
-      // Solo cuenta quien pagó el valor completo del retiro; con abonos parciales sigue inscrito (se le sigue cobrando).
-      const pago = f.rol === 'caminante' && pagoCompleto(f, retiro);
+      const { abonosImportados = [], ...datos } = f.participacion.datos;
       const pa = getPa.get(id, retiro.id);
       if (pa) {
-        // Al reimportar, el formulario manda en el pago de los caminantes (salvo a quien se marcó que no va).
-        const estado = f.rol === 'caminante' && pa.estado !== 'retirado' ? (pago ? 'confirmado' : 'inscrito') : pa.estado;
-        updPa.run(f.participacion.sorpresa, JSON.stringify({ ...JSON.parse(pa.datos), ...f.participacion.datos }), estado, pa.id);
+        updPa.run(f.participacion.sorpresa, JSON.stringify({ ...JSON.parse(pa.datos), ...datos }), pa.estado, pa.id);
       } else {
-        insPa.run(id, retiro.id, f.rol, pago ? 'confirmado' : 'inscrito', f.participacion.sorpresa, JSON.stringify(f.participacion.datos));
+        insPa.run(id, retiro.id, f.rol, 'inscrito', f.participacion.sorpresa, JSON.stringify(datos));
       }
-      if (pago) confirmados++;
+      // Los abonos del formulario pasan a pagos (medio "formulario"); al reimportar se reemplazan, los pagos registrados a mano se quedan.
+      if (f.rol === 'caminante') {
+        delPagosForm.run(retiro.id, id);
+        abonosImportados.forEach((valor, k) => insPago.run(retiro.id, id, valor, `Abono ${k + 1} del formulario`, usuarioId));
+      }
     }
+    recalcularEstados(db, retiro);
+    confirmados = db.prepare(`SELECT COUNT(*) AS n FROM participaciones WHERE retiro_id = ? AND rol = 'caminante' AND estado = 'confirmado'`).get(retiro.id).n;
     log.run(usuarioId, 'importar', 'retiro', retiro.id, JSON.stringify({ creadas, actualizadas, confirmados }));
   });
   return { creadas, actualizadas, confirmados };
