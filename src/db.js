@@ -13,6 +13,8 @@ export const DEFAULT_CONFIG = {
   cupoServidores: 70,
   valorRetiro: 0,
   prendas: [],
+  numMesas: 10,
+  soportesPorMesa: 3,
 };
 
 const SCHEMA = `
@@ -92,6 +94,18 @@ CREATE TABLE IF NOT EXISTS retiros (
   config TEXT NOT NULL DEFAULT '{}',
   creado TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (ciudad_id, numero)
+);
+-- Habitaciones de la casa de retiro (cambian según el lugar). rol/sexo vacíos = sin restricción.
+CREATE TABLE IF NOT EXISTS habitaciones (
+  id INTEGER PRIMARY KEY,
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  nombre TEXT NOT NULL,
+  ala TEXT NOT NULL DEFAULT '',
+  capacidad INTEGER NOT NULL DEFAULT 3,
+  rol TEXT NOT NULL DEFAULT '' CHECK (rol IN ('','caminante','servidor')),
+  sexo TEXT NOT NULL DEFAULT '' CHECK (sexo IN ('','F','M')),
+  orden INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (retiro_id, nombre)
 );
 CREATE TABLE IF NOT EXISTS participaciones (
   id INTEGER PRIMARY KEY,
@@ -213,6 +227,10 @@ function migrar(db) {
   const rcols = new Set(db.prepare('PRAGMA table_info(retiros)').all().map((c) => c.name));
   if (!rcols.has('codigo')) db.exec("ALTER TABLE retiros ADD COLUMN codigo TEXT NOT NULL DEFAULT ''");
   if (!rcols.has('inscripciones')) db.exec("ALTER TABLE retiros ADD COLUMN inscripciones INTEGER NOT NULL DEFAULT 0");
+  const pcols = new Set(db.prepare('PRAGMA table_info(participaciones)').all().map((c) => c.name));
+  if (!pcols.has('mesa')) db.exec('ALTER TABLE participaciones ADD COLUMN mesa INTEGER');
+  if (!pcols.has('soporte')) db.exec('ALTER TABLE participaciones ADD COLUMN soporte INTEGER NOT NULL DEFAULT 0');
+  if (!pcols.has('habitacion_id')) db.exec('ALTER TABLE participaciones ADD COLUMN habitacion_id INTEGER REFERENCES habitaciones(id) ON DELETE SET NULL');
   // Código secreto del enlace de inscripción de cada retiro.
   for (const r of db.prepare("SELECT id FROM retiros WHERE codigo = ''").all()) {
     db.prepare('UPDATE retiros SET codigo = ? WHERE id = ?').run(randomBytes(9).toString('base64url'), r.id);

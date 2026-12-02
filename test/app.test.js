@@ -215,3 +215,69 @@ test('inscripción en línea, cobros y prendas', async () => {
     assert.equal((await publico('GET', url('c'))).status, 410);
   } finally { server.close(); }
 });
+
+test('mesas y habitaciones: propuesta sin mezclar sexo ni rol, y ajustes a mano', async () => {
+  const { server, cliente } = await arrancar();
+  try {
+    const admin = cliente();
+    await admin('POST', '/api/configuracion-inicial', { nombre: 'Admin', email: 'a@x.co', password: '12345678' });
+    const pq = (await admin('GET', '/api/ciudades')).data.find((c) => c.nombre === 'Cúcuta').parroquias[0].id;
+    const rid = (await admin('POST', '/api/retiros', { parroquia_id: pq, numero: 3, fecha_inicio: '2027-03-01' })).data.id;
+    await admin('PUT', `/api/retiros/${rid}`, { config: { valorRetiro: 100, moneda: 'COP' } });
+    const personas = [];
+    for (let i = 0; i < 24; i++) {
+      const sexo = i % 3 === 0 ? 'M' : 'F';
+      const rol = i < 16 ? 'caminante' : 'servidor';
+      const id = (await admin('POST', '/api/personas', { nombres: `P${i}`, apellidos: i === 1 || i === 2 ? 'Diaz Rojas' : `A${i} B`, sexo, num_doc: `9${i}`, fecha_nac: `${2005 + (i % 8)}-01-01`, parroquia_id: pq })).data.id;
+      await admin('POST', `/api/retiros/${rid}/participantes`, { persona_id: id, rol });
+      if (rol === 'caminante' && i !== 15) await admin('POST', `/api/retiros/${rid}/pagos`, { persona_id: id, valor: 100 });
+      personas.push({ id, sexo, rol });
+    }
+    // Sin sexo: no se mete a un cuarto.
+    const sinSexo = (await admin('POST', '/api/personas', { nombres: 'Andrea', num_doc: '777', parroquia_id: pq })).data.id;
+    await admin('POST', `/api/retiros/${rid}/participantes`, { persona_id: sinSexo, rol: 'servidor' });
+
+    await admin('PUT', `/api/retiros/${rid}/mesas`, { numMesas: 3, soportesPorMesa: 2 });
+    let d = (await admin('GET', `/api/retiros/${rid}/logistica`)).data;
+    assert.equal(d.personas.find((x) => x.persona_id === sinSexo).sexoSugerido, 'F');
+    for (const x of d.personas.filter((y) => y.rol === 'servidor').slice(0, 6)) await admin('PUT', `/api/participaciones/${x.id}/logistica`, { soporte: true });
+    const m = (await admin('POST', `/api/retiros/${rid}/mesas/proponer`, { rehacer: true })).data;
+    assert.equal(m.caminantes, 15, 'el que no ha pagado todo no entra');
+    d = (await admin('GET', `/api/retiros/${rid}/logistica`)).data;
+    const cam = d.personas.filter((x) => x.rol === 'caminante' && x.mesa);
+    for (let i = 1; i <= 3; i++) {
+      const enMesa = cam.filter((x) => x.mesa === i);
+      assert.ok(enMesa.length === 5, `mesa ${i} con 5 caminantes`);
+      assert.ok(enMesa.some((x) => x.sexo === 'M') && enMesa.some((x) => x.sexo === 'F'), 'mesa mezclada');
+      assert.equal(d.personas.filter((x) => x.rol === 'servidor' && x.mesa === i).length, 2);
+    }
+    const hermanos = cam.filter((x) => x.apellidos === 'Diaz Rojas');
+    assert.notEqual(hermanos[0].mesa, hermanos[1].mesa, 'hermanos en mesas distintas');
+    assert.equal((await admin('PUT', `/api/participaciones/${cam[0].id}/logistica`, { mesa: 9 })).status, 400);
+
+    // Habitaciones.
+    assert.equal((await admin('POST', `/api/retiros/${rid}/habitaciones`, { nombres: '101-104', ala: 'Norte', capacidad: 3, rol: 'caminante', sexo: 'F' })).data.creadas, 4);
+    assert.equal((await admin('POST', `/api/retiros/${rid}/habitaciones`, { nombres: '201-204, Obispo, 101', capacidad: 3 })).data.creadas, 5);
+    const h = (await admin('POST', `/api/retiros/${rid}/habitaciones/proponer`, {})).data;
+    assert.equal(h.sinSexo, 1);
+    d = (await admin('GET', `/api/retiros/${rid}/logistica`)).data;
+    for (const hab of d.habitaciones) {
+      const o = d.personas.filter((x) => x.habitacion_id === hab.id);
+      assert.ok(o.length <= hab.capacidad);
+      assert.ok(new Set(o.map((x) => x.sexo)).size <= 1, `sin mezclar sexo en ${hab.nombre}`);
+      assert.ok(new Set(o.map((x) => x.rol)).size <= 1, `sin mezclar rol en ${hab.nombre}`);
+      if (hab.rol) assert.ok(o.every((x) => x.rol === hab.rol && x.sexo === hab.sexo));
+    }
+    assert.equal(d.personas.filter((x) => x.habitacion_id).length + h.sinCupo.length + h.sinSexo, 24, 'todos menos el que debe');
+    // Copiar a otro retiro.
+    const rid2 = (await admin('POST', '/api/retiros', { parroquia_id: pq, numero: 4 })).data.id;
+    assert.equal((await admin('POST', `/api/retiros/${rid2}/habitaciones/copiar`, { desde: rid })).data.creadas, 9);
+    // Quien no va pierde mesa y cuarto.
+    const pa = d.personas.find((x) => x.habitacion_id && x.mesa);
+    await admin('PUT', `/api/participaciones/${pa.id}`, { estado: 'retirado' });
+    d = (await admin('GET', `/api/retiros/${rid}/logistica`)).data;
+    assert.equal(d.personas.find((x) => x.id === pa.id), undefined);
+    // Completar sexo.
+    assert.equal((await admin('PUT', '/api/personas-sexo', { lista: [{ id: sinSexo, sexo: 'F' }, { id: 99999, sexo: 'M' }] })).data.actualizadas, 1);
+  } finally { server.close(); }
+});

@@ -90,3 +90,20 @@ export function partirNombreCompleto(v) {
   if (w.length === 3) return { nombres: w[0], apellidos: w.slice(1).join(' ') };
   return { nombres: w.slice(0, 2).join(' '), apellidos: w.slice(2).join(' ') };
 }
+
+// Sugerencia de sexo según el primer nombre (solo para ayudar; el coordinador la revisa).
+const NOMBRES_F = new Set(['isabel', 'belen', 'raquel', 'ruth', 'abigail', 'carmen', 'pilar', 'luz', 'mercedes', 'dolores', 'consuelo', 'rocio', 'soledad',
+  'ines', 'beatriz', 'esther', 'judith', 'miriam', 'noemi', 'nohemi', 'yasmin', 'jazmin', 'sharith', 'ingrid', 'lizeth', 'yuliet', 'maribel', 'marisol',
+  'astrid', 'karen', 'evelyn', 'madison', 'allison', 'sury', 'shagira', 'melannye', 'fairuz', 'hanny', 'nicole', 'michelle', 'danielle', 'scarlett',
+  'violet', 'abril', 'flor', 'lourdes', 'rosario', 'sol', 'yanin', 'lia', 'mia', 'zoe', 'chloe', 'naomi', 'monserrat', 'montserrat', 'salome', 'valerie', 'guadalupe', 'siad', 'loanys', 'dulce', 'michel', 'gisel', 'grisel', 'isabel', 'anabel', 'mabel', 'liseth', 'lisbeth', 'elizabeth', 'yaneth', 'janeth', 'lilibeth', 'merly', 'yeimy', 'leidy', 'heidy', 'deisy', 'daisy', 'nancy', 'sully', 'fanny']);
+const NOMBRES_M = new Set(['luca', 'joshua', 'nicola', 'elias', 'tobias', 'matias', 'isaias', 'jeremias', 'josue', 'jose', 'bautista',
+  'santiago', 'thomas', 'kallum', 'dubban', 'mario', 'mariano', 'marino', 'fredy', 'freddy', 'jhony', 'johnny', 'andy', 'rudy', 'harry', 'jeremy', 'eleazalde', 'cesar', 'giovanni', 'samy', 'saimon']);
+export function sexoPorNombre(nombres) {
+  const primero = clave(nombres).split(' ')[0] || '';
+  if (!primero) return '';
+  if (NOMBRES_F.has(primero)) return 'F';
+  if (NOMBRES_M.has(primero)) return 'M';
+  if (/(a|ah)$/.test(primero) || /^mari/.test(primero) || /(any|ly|ely|ys|ith|eth)$/.test(primero)) return 'F';
+  if (/(o|os|or|el|an|on|in|el|io|er|ar|ul|al|uel|is|es|el|y|d|z|k|t|b|x|s|n|r|l|c|h|g|m|f|p|v)$/.test(primero)) return 'M';
+  return '';
+}

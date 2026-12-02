@@ -4,7 +4,7 @@ App para los coordinadores de PATAH: organiza a las personas por ciudad y parroq
 
 Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 
-## Qué hay hoy (etapas 1, 2 y 3)
+## Qué hay hoy
 
 - **Ciudades y parroquias.** Sincelejo, Cúcuta, Guatemala (una parroquia cada una) y Bogotá (Torcoroma, San Juan, Dei Verbum). Cada ciudad tiene su moneda, valor del retiro, edades, cupos y catálogo de prendas.
 - **Personas.** Una sola ficha por persona con datos, salud, contactos de emergencia e historial de retiros. Se reconoce por el número de documento.
@@ -19,11 +19,13 @@ Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 
 - **Inscripción en línea.** Cada retiro tiene dos enlaces (caminantes y servidores) que reemplazan los Google Forms. El coordinador los abre o cierra desde el retiro. Si la persona ya existe, el enlace solo llena lo que estaba vacío; lo demás queda para que el coordinador lo revise en la ficha.
 - **Pagos y cobros.** Se registra cada abono (retiro o prendas). El caminante pasa solo a "Pagó todo" cuando sus pagos cubren el valor. La pestaña de cobros muestra quién debe, cuánto, y a quién escribirle por WhatsApp (en retiro sorpresa, al acudiente).
+- **Mesas.** La app propone las mesas: caminantes por edad (la mesa 1 los mayores), hombres y mujeres mezclados, hermanos separados, y los servidores marcados como soportes repartidos. Luego se mueve a cualquiera con un selector y se imprime.
+- **Habitaciones.** Se cargan los cuartos de la casa ("202-221", ala, camas, para quién) o se copian de otro retiro. La propuesta nunca mezcla hombres con mujeres ni caminantes con servidores, y junta en el cuarto a quienes comparten mesa.
 - **Prendas.** Los servidores las piden al inscribirse; el coordinador ve los totales por prenda, color y talla para mandarlas a hacer.
 
 Para probar el QR con celulares en tu casa, abre la app con la IP del computador (por ejemplo `http://192.168.1.20:3000`), no con `localhost`, y que el celular esté en el mismo WiFi.
 
-Próximas etapas: logística (habitaciones, mesas, buses, palancas, autorizaciones) y programa.
+Próximas etapas: buses, palancas, autorizaciones y programa.
 
 ## Probarlo en tu computador
 

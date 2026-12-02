@@ -354,14 +354,16 @@ async function vistaRetiro(id, tabInicial) {
       <div class="tabs"><button data-tab="caminante" class="${tab === 'caminante' ? 'on' : ''}">Caminantes (${cam.length})</button>
         <button data-tab="servidor" class="${tab === 'servidor' ? 'on' : ''}">Servidores (${ser.length})</button>
         <button data-tab="cobros" class="${tab === 'cobros' ? 'on' : ''}">Pagos y cobros</button>
-        <button data-tab="prendas" class="${tab === 'prendas' ? 'on' : ''}">Prendas</button></div>
-      ${tab === 'cobros' || tab === 'prendas' ? '<div id="panel"><p class="empty">Cargando…</p></div>' : `<div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
+        <button data-tab="prendas" class="${tab === 'prendas' ? 'on' : ''}">Prendas</button>
+        <button data-tab="mesas" class="${tab === 'mesas' ? 'on' : ''}">Mesas</button>
+        <button data-tab="habitaciones" class="${tab === 'habitaciones' ? 'on' : ''}">Habitaciones</button></div>
+      ${['cobros', 'prendas', 'mesas', 'habitaciones'].includes(tab) ? '<div id="panel"><p class="empty">Cargando…</p></div>' : `<div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
         <a class="btn btn-ghost btn-sm" href="#/persona/nueva">+ Persona nueva</a></div>
       <div id="resultados"></div>
       <div class="table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Edad</th><th>Sexo</th><th>Talla</th><th>Parroquia</th>${tab === 'caminante' ? '<th>Abonado</th>' : ''}<th>Estado</th></tr></thead>
         <tbody>${ordenar(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="7" class="empty">Nadie todavía. Comparte el enlace de inscripción, importa el Excel o agrega personas.</td></tr>'}</tbody></table></div>`}
     </section>
-    <section class="card"><h2>Próximos módulos</h2><div class="soon">Habitaciones, mesas, buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 4 y 5.</div></section>`);
+    <section class="card"><h2>Próximos módulos</h2><div class="soon">Buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 4 y 5.</div></section>`);
   $('#editar').onclick = () => { $('#fe').hidden = !$('#fe').hidden; };
   $('#fe').onsubmit = async (e) => {
     e.preventDefault();
@@ -380,6 +382,8 @@ async function vistaRetiro(id, tabInicial) {
   }; });
   if (tab === 'cobros') return panelCobros(r, () => vistaRetiro(id, tab));
   if (tab === 'prendas') return panelPrendas(r, () => vistaRetiro(id, tab));
+  if (tab === 'mesas') return panelMesas(r);
+  if (tab === 'habitaciones') return panelHabitaciones(r);
   $$('tr[data-persona]').forEach((tr) => { tr.onclick = () => go(`#/persona/${tr.dataset.persona}`); });
   $$('.estado').forEach((s) => { s.onchange = async () => {
     try { await api('PUT', `/api/participaciones/${s.dataset.id}`, { estado: s.value }); toast('Estado actualizado'); } catch (err) { toast(err.message, true); }
@@ -527,6 +531,200 @@ async function panelPrendas(r, recargar) {
     if (!confirm('¿Quitar este pedido?')) return;
     try { await api('DELETE', `/api/pedidos/${b.dataset.id}`); toast('Pedido quitado'); recargar(); } catch (err) { toast(err.message, true); }
   }; });
+}
+
+// ---------- Mesas y habitaciones ----------
+const SEXO = { F: 'Mujer', M: 'Hombre' };
+const sexoTag = (x) => (x.sexo ? `<span class="sx sx-${x.sexo}" title="${SEXO[x.sexo]}">${x.sexo === 'F' ? 'M' : 'H'}</span>` : '<span class="sx" title="Falta el sexo">?</span>');
+const nombreCorto = (x) => `${esc(x.nombres)} ${esc(x.apellidos)}${x.apodo ? ` <span class="hint">(${esc(x.apodo)})</span>` : ''}`;
+let incluirInscritosLog = false;
+
+// Bloque para completar el sexo que no traían los formularios viejos.
+function bloqueSexo(lista, recargar) {
+  if (!lista.length) return '';
+  setTimeout(() => {
+    $('#sugerirSexo').onclick = () => { $$('.selSexo').forEach((s) => { if (!s.value && s.dataset.sug) s.value = s.dataset.sug; }); };
+    $('#guardarSexo').onclick = async () => {
+      const cambios = $$('.selSexo').filter((s) => s.value).map((s) => ({ id: Number(s.dataset.id), sexo: s.value }));
+      if (!cambios.length) return toast('Escoge el sexo de al menos una persona', true);
+      try { const o = await api('PUT', '/api/personas-sexo', { lista: cambios }); toast(`${o.actualizadas} personas actualizadas`); recargar(); } catch (err) { toast(err.message, true); }
+    };
+  });
+  return `<div class="notice no-print"><b>A ${lista.length} personas les falta el sexo.</b> Lo necesito para no mezclar hombres y mujeres en los cuartos y balancear las mesas.
+    <p class="hint">"Sugerir por el nombre" llena lo que falta según el primer nombre. Revísalo antes de guardar.</p>
+    <div class="sexo-grid scroll">${lista.map((x) => `<label>${esc(x.nombres)} ${esc(x.apellidos)} <span class="hint">${x.rol === 'caminante' ? 'C' : 'S'}</span>
+      <select class="input selSexo" data-id="${x.persona_id}" data-sug="${x.sexoSugerido || ''}"><option value="">—</option><option value="F">Mujer</option><option value="M">Hombre</option></select></label>`).join('')}</div>
+    <div class="row" style="margin-top:.6rem"><button type="button" class="btn btn-ghost btn-sm" id="sugerirSexo">Sugerir por el nombre</button>
+      <button type="button" class="btn btn-primary btn-sm" id="guardarSexo">Guardar</button></div></div>`;
+}
+
+async function panelMesas(r) {
+  const cargar = async () => {
+    const d = await api('GET', `/api/retiros/${r.id}/logistica`);
+    const visibles = d.personas.filter((x) => x.rol === 'servidor' || x.estado === 'confirmado' || incluirInscritosLog || x.mesa);
+    const cam = visibles.filter((x) => x.rol === 'caminante');
+    const sop = d.personas.filter((x) => x.rol === 'servidor' && x.soporte);
+    const N = d.numMesas;
+    const opciones = (x) => `<select class="mover" data-id="${x.id}"><option value="">Sin mesa</option>${Array.from({ length: N }, (_, i) => `<option value="${i + 1}" ${x.mesa === i + 1 ? 'selected' : ''}>Mesa ${i + 1}</option>`).join('')}</select>`;
+    const fila = (x) => `<li>${sexoTag(x)} <span class="nm">${nombreCorto(x)}</span><span class="hint">${x.edad ?? ''}</span>${x.rol === 'caminante' && x.estado !== 'confirmado' ? ' <span class="tag tag-red" title="Aún no ha pagado todo">debe</span>' : ''}${opciones(x)}</li>`;
+    const mesas = Array.from({ length: N }, (_, i) => {
+      const n = i + 1;
+      const c = cam.filter((x) => x.mesa === n).sort((a, b) => (b.edad ?? 0) - (a.edad ?? 0));
+      const s = visibles.filter((x) => x.rol === 'servidor' && x.mesa === n);
+      const edades = c.map((x) => x.edad).filter((e) => e !== null);
+      return `<div class="mesa card"><h3>Mesa ${n} <span class="hint">${c.length} caminantes${edades.length ? ` · ${Math.min(...edades)}–${Math.max(...edades)} años` : ''} · ${c.filter((x) => x.sexo === 'F').length}M ${c.filter((x) => x.sexo === 'M').length}H</span></h3>
+        <p class="sub">Soportes${s.length < d.soportesPorMesa ? ` <span class="tag tag-orange">faltan ${d.soportesPorMesa - s.length}</span>` : ''}</p><ul>${s.map(fila).join('') || '<li class="hint">—</li>'}</ul>
+        <p class="sub">Caminantes</p><ul>${c.map(fila).join('') || '<li class="hint">—</li>'}</ul></div>`;
+    }).join('');
+    const sinMesa = visibles.filter((x) => !x.mesa && (x.rol === 'caminante' || x.soporte));
+    const servidores = d.personas.filter((x) => x.rol === 'servidor');
+    $('#panel').innerHTML = `
+      ${bloqueSexo(visibles.filter((x) => !x.sexo), cargar)}
+      <div class="toolbar no-print">
+        <label class="field" style="width:7rem"><span>Mesas</span><input class="input" id="numMesas" type="number" min="1" max="40" value="${N}"></label>
+        <label class="field" style="width:9rem"><span>Soportes por mesa</span><input class="input" id="sopMesa" type="number" min="0" max="10" value="${d.soportesPorMesa}"></label>
+        <button class="btn btn-primary btn-sm" id="proponer">Proponer mesas</button>
+        <button class="btn btn-ghost btn-sm" id="completar" title="Deja quietos a quienes ya tienen mesa">Ubicar solo a los que faltan</button>
+        <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button></div>
+      <label class="check no-print"><input type="checkbox" id="inclInscritos" ${incluirInscritosLog ? 'checked' : ''}> Incluir caminantes que aún no han pagado todo</label>
+      <p class="hint no-print">La propuesta reparte a los caminantes por edad (la mesa 1 los mayores), mezcla hombres y mujeres, separa hermanos y pone los soportes elegidos abajo. Después mueve a quien quieras con el selector.</p>
+      <details class="card no-print"><summary><b>Soportes: ${sop.length} de ${servidores.length} servidores</b> <span class="hint">(se necesitan ${N * d.soportesPorMesa})</span></summary>
+        <p class="hint">Marca qué servidores acompañan una mesa. Los demás quedan para logística, cocina, etc.</p>
+        <div class="sexo-grid">${servidores.map((x) => `<label class="check"><input type="checkbox" class="esSoporte" data-id="${x.id}" ${x.soporte ? 'checked' : ''}> ${sexoTag(x)} ${esc(x.nombres)} ${esc(x.apellidos)} <span class="hint">${x.edad ?? ''}</span></label>`).join('')}</div></details>
+      ${sinMesa.length ? `<div class="card no-print"><h3>Sin mesa (${sinMesa.length})</h3><ul class="plana">${sinMesa.map(fila).join('')}</ul></div>` : ''}
+      <h2 class="print-only">${esc(nombreRetiro(r))} · Mesas</h2>
+      <div class="mesas">${mesas}</div>`;
+    $('#inclInscritos').onchange = (e) => { incluirInscritosLog = e.target.checked; cargar(); };
+    const guardarConfig = async () => api('PUT', `/api/retiros/${r.id}/mesas`, { numMesas: $('#numMesas').value, soportesPorMesa: $('#sopMesa').value });
+    $('#numMesas').onchange = async () => { await guardarConfig(); cargar(); };
+    $('#sopMesa').onchange = async () => { await guardarConfig(); cargar(); };
+    const proponer = (rehacer) => async () => {
+      if (rehacer && cam.some((x) => x.mesa) && !confirm('Esto rehace todas las mesas y borra los cambios hechos a mano. ¿Seguir?')) return;
+      try {
+        await guardarConfig();
+        const o = await api('POST', `/api/retiros/${r.id}/mesas/proponer`, { rehacer, incluirInscritos: incluirInscritosLog });
+        toast(`Mesas listas: ${o.caminantes} caminantes y ${o.soportes} soportes${o.sinSexo ? ` (${o.sinSexo} sin sexo)` : ''}`);
+        cargar();
+      } catch (err) { toast(err.message, true); }
+    };
+    $('#proponer').onclick = proponer(true);
+    $('#completar').onclick = proponer(false);
+    $$('#panel .mover').forEach((s) => { s.onchange = async () => {
+      try { await api('PUT', `/api/participaciones/${s.dataset.id}/logistica`, { mesa: s.value || null }); cargar(); } catch (err) { toast(err.message, true); }
+    }; });
+    $$('#panel .esSoporte').forEach((c) => { c.onchange = async () => {
+      try { await api('PUT', `/api/participaciones/${c.dataset.id}/logistica`, { soporte: c.checked }); } catch (err) { toast(err.message, true); }
+    }; });
+    $('#panel details.card')?.addEventListener('toggle', (e) => { if (!e.target.open) cargar(); });
+  };
+  await cargar();
+}
+
+// Imprime solo el panel de mesas o habitaciones.
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-imprimir]')) return;
+  document.body.classList.add('print-panel');
+  window.print();
+  document.body.classList.remove('print-panel');
+});
+
+const PARA = [['', 'Cualquiera'], ['caminante|F', 'Caminantes mujeres'], ['caminante|M', 'Caminantes hombres'], ['servidor|F', 'Servidores mujeres'], ['servidor|M', 'Servidores hombres'],
+  ['caminante|', 'Caminantes'], ['servidor|', 'Servidores'], ['|F', 'Mujeres'], ['|M', 'Hombres']];
+const paraDe = (h) => (h.rol || h.sexo ? `${h.rol}|${h.sexo}` : '');
+const textoPara = (h) => (PARA.find(([v]) => v === paraDe(h)) || PARA[0])[1];
+
+async function panelHabitaciones(r) {
+  const cargar = async () => {
+    const d = await api('GET', `/api/retiros/${r.id}/logistica`);
+    const visibles = d.personas.filter((x) => x.rol === 'servidor' || x.estado === 'confirmado' || incluirInscritosLog || x.habitacion_id);
+    const habs = d.habitaciones;
+    const opciones = (x) => `<select class="mover" data-id="${x.id}"><option value="">Sin cuarto</option>${habs.map((h) => {
+      const n = visibles.filter((y) => y.habitacion_id === h.id).length;
+      return `<option value="${h.id}" ${x.habitacion_id === h.id ? 'selected' : ''}>${esc(h.nombre)} (${n}/${h.capacidad})</option>`;
+    }).join('')}</select>`;
+    const fila = (x) => `<li>${sexoTag(x)} <span class="nm">${nombreCorto(x)}</span><span class="hint">${x.rol === 'caminante' ? `C${x.mesa ? ` · M${x.mesa}` : ''}` : `S${x.mesa ? ` · M${x.mesa}` : ''}`}</span>${opciones(x)}</li>`;
+    const alas = [...new Set(habs.map((h) => h.ala))];
+    const tarjeta = (h) => {
+      const o = visibles.filter((x) => x.habitacion_id === h.id);
+      const avisos = [];
+      if (o.length > h.capacidad) avisos.push(`sobran ${o.length - h.capacidad}`);
+      if (new Set(o.map((x) => x.sexo)).size > 1) avisos.push('hombres y mujeres');
+      if (new Set(o.map((x) => x.rol)).size > 1) avisos.push('caminantes y servidores');
+      return `<div class="hab card ${o.length >= h.capacidad ? 'llena' : ''}"><h3>${esc(h.nombre)} <span class="hint">${o.length}/${h.capacidad}${h.rol || h.sexo ? ` · ${textoPara(h)}` : ''}</span>
+          <button class="btn-link editarHab no-print" data-id="${h.id}" title="Editar">✏️</button></h3>
+        ${avisos.length ? `<p><span class="tag tag-red">Ojo: ${avisos.join(', ')}</span></p>` : ''}
+        <ul>${o.map(fila).join('') || '<li class="hint">Vacía</li>'}</ul>
+        <form class="editHab no-print" data-id="${h.id}" hidden><div class="form-grid">
+          <label class="field"><span>Nombre</span><input class="input" name="nombre" value="${esc(h.nombre)}"></label>
+          <label class="field"><span>Ala o piso</span><input class="input" name="ala" value="${esc(h.ala)}"></label>
+          <label class="field"><span>Camas</span><input class="input" name="capacidad" type="number" min="1" max="30" value="${h.capacidad}"></label>
+          <label class="field"><span>Para</span><select class="input" name="para">${PARA.map(([v, t]) => `<option value="${v}" ${v === paraDe(h) ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+          <div class="row"><button class="btn btn-primary btn-sm">Guardar</button><button type="button" class="btn btn-danger btn-sm borrarHab" data-id="${h.id}">Borrar habitación</button></div></form></div>`;
+    };
+    const sinCuarto = visibles.filter((x) => !x.habitacion_id);
+    const camas = habs.reduce((a, h) => a + h.capacidad, 0);
+    $('#panel').innerHTML = `
+      ${bloqueSexo(visibles.filter((x) => !x.sexo), cargar)}
+      <div class="stats no-print">
+        <div class="stat"><b>${habs.length}</b><span>Habitaciones</span></div>
+        <div class="stat"><b>${camas}</b><span>Camas</span></div>
+        <div class="stat"><b>${visibles.length}</b><span>Personas</span></div>
+        <div class="stat"><b>${sinCuarto.length}</b><span>Sin cuarto</span></div></div>
+      <details class="card no-print" ${habs.length ? '' : 'open'}><summary><b>Agregar habitaciones</b></summary>
+        <form id="fh" class="form-grid">
+          <label class="field"><span>Números o nombres</span><input class="input" name="nombres" placeholder="202-221, 233, Obispo" required></label>
+          <label class="field"><span>Ala o piso</span><input class="input" name="ala" placeholder="Ala derecha"></label>
+          <label class="field"><span>Camas por cuarto</span><input class="input" name="capacidad" type="number" min="1" max="30" value="3"></label>
+          <label class="field"><span>Para</span><select class="input" name="para">${PARA.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+          <div class="field"><span>&nbsp;</span><button class="btn btn-primary">Agregar</button></div></form>
+        ${d.copiarDe.length ? `<div class="row"><span class="hint">O copia las de otro retiro en la misma casa:</span>
+          <select class="input" id="copiarDe" style="width:auto">${d.copiarDe.map((x) => `<option value="${x.id}">Retiro ${romano(x.numero)} · ${esc(x.parroquia)}${x.lugar ? ` · ${esc(x.lugar)}` : ''} (${x.n})</option>`).join('')}</select>
+          <button type="button" class="btn btn-ghost btn-sm" id="copiar">Copiar</button></div>` : ''}
+        <p class="hint">Si marcas para quién es cada cuarto (por ejemplo el ala derecha para mujeres), la propuesta lo respeta. Si no, igual nunca mezcla hombres con mujeres ni caminantes con servidores.</p>
+      </details>
+      ${habs.length ? `<div class="toolbar no-print">
+        <button class="btn btn-primary btn-sm" id="proponer">Proponer habitaciones</button>
+        <button class="btn btn-ghost btn-sm" id="completar" title="Deja quietos a quienes ya tienen cuarto">Ubicar solo a los que faltan</button>
+        <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button></div>
+        <label class="check no-print"><input type="checkbox" id="inclInscritos" ${incluirInscritosLog ? 'checked' : ''}> Incluir caminantes que aún no han pagado todo</label>
+        <p class="hint no-print">Conviene armar las mesas primero: la propuesta junta en el mismo cuarto a quienes comparten mesa.</p>` : ''}
+      ${sinCuarto.length && habs.length ? `<div class="card no-print"><h3>Sin cuarto (${sinCuarto.length})</h3><ul class="plana">${sinCuarto.map(fila).join('')}</ul></div>` : ''}
+      <h2 class="print-only">${esc(nombreRetiro(r))} · Habitaciones</h2>
+      ${alas.map((a) => `${a ? `<h3 class="ala">${esc(a)}</h3>` : ''}<div class="mesas">${habs.filter((h) => h.ala === a).map(tarjeta).join('')}</div>`).join('')}`;
+    const para = (v) => { const [rol = '', sexo = ''] = (v || '').split('|'); return { rol, sexo }; };
+    $('#fh').onsubmit = async (e) => {
+      e.preventDefault();
+      const f = formData(e.target);
+      try { const o = await api('POST', `/api/retiros/${r.id}/habitaciones`, { ...f, ...para(f.para) }); toast(`${o.creadas} habitaciones agregadas${o.repetidas ? ` (${o.repetidas} ya existían)` : ''}`); cargar(); } catch (err) { toast(err.message, true); }
+    };
+    if ($('#copiar')) $('#copiar').onclick = async () => {
+      try { const o = await api('POST', `/api/retiros/${r.id}/habitaciones/copiar`, { desde: Number($('#copiarDe').value) }); toast(`${o.creadas} habitaciones copiadas`); cargar(); } catch (err) { toast(err.message, true); }
+    };
+    const proponer = (rehacer) => async () => {
+      if (rehacer && visibles.some((x) => x.habitacion_id) && !confirm('Esto rehace todos los cuartos y borra los cambios hechos a mano. ¿Seguir?')) return;
+      try {
+        const o = await api('POST', `/api/retiros/${r.id}/habitaciones/proponer`, { rehacer, incluirInscritos: incluirInscritosLog });
+        toast(o.sinCupo.length ? `Faltan camas para ${o.sinCupo.length} personas. Agrega habitaciones o cambia para quién es cada una.` : `Listo: ${o.asignados} personas con cuarto${o.sinSexo ? ` (${o.sinSexo} sin sexo quedaron sin cuarto)` : ''}`, o.sinCupo.length > 0);
+        cargar();
+      } catch (err) { toast(err.message, true); }
+    };
+    if ($('#proponer')) { $('#proponer').onclick = proponer(true); $('#completar').onclick = proponer(false); }
+    if ($('#inclInscritos')) $('#inclInscritos').onchange = (e) => { incluirInscritosLog = e.target.checked; cargar(); };
+    $$('#panel .mover').forEach((s) => { s.onchange = async () => {
+      try { await api('PUT', `/api/participaciones/${s.dataset.id}/logistica`, { habitacion_id: s.value || null }); cargar(); } catch (err) { toast(err.message, true); }
+    }; });
+    $$('#panel .editarHab').forEach((b) => { b.onclick = () => { const f = $(`form.editHab[data-id="${b.dataset.id}"]`); f.hidden = !f.hidden; }; });
+    $$('#panel form.editHab').forEach((f) => { f.onsubmit = async (e) => {
+      e.preventDefault();
+      const v = formData(f);
+      try { await api('PUT', `/api/habitaciones/${f.dataset.id}`, { ...v, ...para(v.para) }); cargar(); } catch (err) { toast(err.message, true); }
+    }; });
+    $$('#panel .borrarHab').forEach((b) => { b.onclick = async () => {
+      if (!confirm('¿Borrar esta habitación? Quienes estaban en ella quedan sin cuarto.')) return;
+      try { await api('DELETE', `/api/habitaciones/${b.dataset.id}`); cargar(); } catch (err) { toast(err.message, true); }
+    }; });
+  };
+  await cargar();
 }
 
 // ---------- Importar ----------
