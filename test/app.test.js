@@ -125,7 +125,31 @@ test('reunión: QR, pase, marcar por documento, primera vez y lista de respaldo'
     assert.equal((await admin('GET', `/api/reuniones/${rid}`)).data.presentes.length, 2);
     assert.equal((await nuevo('GET', `/api/publico/reunion/${rid}/${token}`)).data.persona.nombre, 'Sofia');
 
+    // Al final de la reunión se vuelve a escanear: la asistencia cuenta solo con entrada y salida.
+    await admin('PUT', `/api/reuniones/${rid}`, { momento: 'salida' });
+    const t2 = (await admin('GET', `/api/reuniones/${rid}/qr`)).data;
+    assert.equal(t2.asistentes, 0);
+    const fin = await cel('GET', `/api/publico/reunion/${rid}/${t2.url.split('/').pop()}`);
+    assert.equal(fin.data.persona.yaMarco, false);
+    assert.equal(fin.data.reunion.momento, 'salida');
+    const ms = await cel('POST', '/api/publico/marcar', { reunion: rid, pase: fin.data.pase });
+    assert.equal(ms.data.sinEntrada, false);
+    let lr = (await admin('GET', `/api/parroquias/${pq}/reuniones`)).data.reuniones[0];
+    assert.equal(lr.asistentes, 1, 'Luis marcó entrada y salida');
+    assert.equal(lr.incompletas, 1, 'Sofia solo marcó la entrada');
+    let cic = (await admin('GET', `/api/parroquias/${pq}/ciclo`)).data.personas;
+    assert.equal(cic.find((x) => x.nombres === 'Luis').asistencias, 1);
+    assert.equal(cic.find((x) => x.nombres === 'Sofia').asistencias, 0);
+    // Por la lista: marcar solo la salida de Sofia la completa; quitarla la deja incompleta otra vez.
+    const sofia = cic.find((x) => x.nombres === 'Sofia').id;
+    await admin('POST', `/api/reuniones/${rid}/asistencias`, { persona_id: sofia, momento: 'salida' });
+    assert.equal((await admin('GET', `/api/parroquias/${pq}/reuniones`)).data.reuniones[0].asistentes, 2);
+    await admin('DELETE', `/api/reuniones/${rid}/asistencias/${sofia}?momento=salida`);
+    lr = (await admin('GET', `/api/parroquias/${pq}/reuniones`)).data.reuniones[0];
+    assert.equal(lr.incompletas, 1);
+
     const lista = (await admin('GET', `/api/reuniones/${rid}/lista`)).data;
+    assert.equal(lista.find((x) => x.nombres === 'Luis').salida, 1);
     assert.deepEqual(lista.map((x) => x.nombres).sort(), ['Luis', 'Sofia'], 'la lista de respaldo solo muestra miembros');
     assert.equal((await admin('DELETE', `/api/reuniones/${rid}/asistencias/${miembro}`)).status, 200);
     const ciclo = (await admin('GET', `/api/parroquias/${pq}/ciclo`)).data;

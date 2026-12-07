@@ -14,6 +14,7 @@ Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 - **Coordinadores.** Administrador general, coordinador de ciudad y coordinador de parroquia. Cada uno solo ve sus parroquias. Las personas no tienen usuario.
 
 - **Reuniones y asistencia.** El coordinador crea la reunión y proyecta un QR que cambia cada 30 segundos. Cada miembro lo escanea y escribe su documento la primera vez; después el celular lo recuerda y basta un toque. Quien no aparece deja sus datos y el coordinador lo aprueba. La lista de respaldo permite marcar a mano.
+- **Entrada y salida.** Al inicio el QR marca la entrada; al terminar, el coordinador pasa a la salida y todos vuelven a escanear. Solo cuenta la asistencia completa. Las reuniones de antes de este cambio siguen contando con una sola marca.
 - **Ciclo de asistencia.** Va de retiro a retiro y es solo un indicador para escoger servidores.
 - **Solo cuentan los que pagaron todo.** Llenar el formulario o abonar deja a la persona como inscrita (se le sigue cobrando); cuenta (cupo y regla de un solo retiro) cuando pagó el valor completo y queda en "Pagó todo · cuenta". Al reimportar el formulario se recalcula.
 

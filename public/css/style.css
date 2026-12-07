@@ -145,6 +145,15 @@ table.list tr.warn td { background: var(--yellow-soft); }
 .marcar-lista li .box { width: 1.6rem; height: 1.6rem; border-radius: 8px; border: 2px solid var(--line); display: grid; place-items: center; flex: none; font-weight: 800; color: var(--white); }
 .marcar-lista li.on .box { background: var(--green); border-color: var(--green); }
 .marcar-lista li .n { flex: 1; }
+.marcar-lista li.medio .box { background: var(--orange-soft); border-color: var(--orange); color: var(--orange-dark); }
+.marcas { display: flex; gap: .3rem; flex: none; }
+.marca { font: inherit; font-size: .78rem; font-weight: 700; border: 2px solid var(--line); background: var(--white); color: var(--muted); border-radius: 8px; padding: .2em .55em; cursor: pointer; }
+.marca.on { background: var(--green); border-color: var(--green); color: var(--white); }
+.momento .pasos { display: flex; gap: .6rem; margin-bottom: .5rem; }
+.momento .paso { flex: 1; border: 2px solid var(--line); border-radius: 12px; padding: .5rem .8rem; display: flex; flex-direction: column; }
+.momento .paso span { font-size: .85rem; color: var(--muted); }
+.momento .paso.on { border-color: var(--orange); background: var(--orange-soft); }
+.momento .paso.ok { border-color: var(--green-soft); }
 .marcar-lista li small { color: var(--muted); }
 
 /* Inscripción pública */

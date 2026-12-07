@@ -227,6 +227,18 @@ function migrar(db) {
   const rcols = new Set(db.prepare('PRAGMA table_info(retiros)').all().map((c) => c.name));
   if (!rcols.has('codigo')) db.exec("ALTER TABLE retiros ADD COLUMN codigo TEXT NOT NULL DEFAULT ''");
   if (!rcols.has('inscripciones')) db.exec("ALTER TABLE retiros ADD COLUMN inscripciones INTEGER NOT NULL DEFAULT 0");
+  // Asistencia con entrada y salida: las reuniones viejas (de antes del cambio) cuentan con una sola marca.
+  const ucols = new Set(db.prepare('PRAGMA table_info(reuniones)').all().map((c) => c.name));
+  if (!ucols.has('doble')) {
+    db.exec("ALTER TABLE reuniones ADD COLUMN doble INTEGER NOT NULL DEFAULT 1");
+    db.exec('UPDATE reuniones SET doble = 0');
+  }
+  if (!ucols.has('momento')) db.exec("ALTER TABLE reuniones ADD COLUMN momento TEXT NOT NULL DEFAULT 'entrada'");
+  const acols = new Set(db.prepare('PRAGMA table_info(asistencias)').all().map((c) => c.name));
+  if (!acols.has('entrada')) db.exec('ALTER TABLE asistencias ADD COLUMN entrada INTEGER NOT NULL DEFAULT 1');
+  if (!acols.has('salida')) db.exec('ALTER TABLE asistencias ADD COLUMN salida TEXT');
+  const ecols = new Set(db.prepare('PRAGMA table_info(pendientes)').all().map((c) => c.name));
+  if (!ecols.has('momento')) db.exec("ALTER TABLE pendientes ADD COLUMN momento TEXT NOT NULL DEFAULT 'entrada'");
   const pcols = new Set(db.prepare('PRAGMA table_info(participaciones)').all().map((c) => c.name));
   if (!pcols.has('mesa')) db.exec('ALTER TABLE participaciones ADD COLUMN mesa INTEGER');
   if (!pcols.has('soporte')) db.exec('ALTER TABLE participaciones ADD COLUMN soporte INTEGER NOT NULL DEFAULT 0');

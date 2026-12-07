@@ -37,6 +37,20 @@ export const MIEMBRO_SQL = (a = 'p') => `(${a}.miembro_desde <> '' OR EXISTS (SE
 // Un servidor ya hizo su retiro antes, así que siempre es miembro.
 
 // Inicio del ciclo de asistencia: el último retiro de la parroquia que ya empezó.
+// Una asistencia cuenta solo si marcó al inicio y al final (las reuniones de antes del cambio, con una sola marca).
+export const COMPLETA = (a = 'a', r = 'r') => `(${r}.doble = 0 OR (${a}.entrada = 1 AND ${a}.salida IS NOT NULL))`;
+
+// Marca la entrada o la salida según en qué momento esté la reunión.
+export function marcarAsistencia(db, reunion, personaId, metodo = 'qr', momento = reunion.momento) {
+  if (momento === 'salida') {
+    db.prepare(`INSERT INTO asistencias (reunion_id, persona_id, metodo, entrada, salida) VALUES (?, ?, ?, 0, datetime('now'))
+      ON CONFLICT(reunion_id, persona_id) DO UPDATE SET salida = COALESCE(salida, datetime('now'))`).run(reunion.id, personaId, metodo);
+  } else {
+    db.prepare(`INSERT INTO asistencias (reunion_id, persona_id, metodo, entrada) VALUES (?, ?, ?, 1)
+      ON CONFLICT(reunion_id, persona_id) DO UPDATE SET entrada = 1`).run(reunion.id, personaId, metodo);
+  }
+}
+
 export function cicloDe(db, parroquiaId) {
   const hoy = new Date().toISOString().slice(0, 10);
   const r = db.prepare(`SELECT id, numero, fecha_inicio FROM retiros WHERE parroquia_id = ? AND fecha_inicio <> '' AND fecha_inicio <= ?
@@ -59,8 +73,8 @@ export function rutasPublicas(app, { db, ok, httpError, limiter }) {
     res.setHeader('Set-Cookie', `${DISP_COOKIE}=${t}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}${secure}`);
     return t;
   };
-  const yaMarco = (rid, pid) => !!db.prepare('SELECT 1 FROM asistencias WHERE reunion_id = ? AND persona_id = ?').get(rid, pid);
-  const marcar = (rid, pid) => db.prepare(`INSERT OR IGNORE INTO asistencias (reunion_id, persona_id, metodo) VALUES (?, ?, 'qr')`).run(rid, pid);
+  const estado = (rid, pid) => db.prepare('SELECT entrada, salida FROM asistencias WHERE reunion_id = ? AND persona_id = ?').get(rid, pid);
+  const yaMarco = (r, pid) => { const e = estado(r.id, pid); return !!e && (r.momento === 'salida' ? !!e.salida : !!e.entrada); };
   const saludo = (p) => p.apodo || p.nombres.split(' ')[0];
   function reunionAbierta(rid) {
     const r = getReunion(rid);
@@ -76,8 +90,8 @@ export function rutasPublicas(app, { db, ok, httpError, limiter }) {
     const p = personaDeDispositivo(req);
     res.json({
       pase: crearPase(r),
-      reunion: { id: r.id, parroquia: r.parroquia, ciudad: r.ciudad, fecha: r.fecha, tema: r.tema },
-      persona: p ? { nombre: saludo(p), yaMarco: yaMarco(r.id, p.id) } : null,
+      reunion: { id: r.id, parroquia: r.parroquia, ciudad: r.ciudad, fecha: r.fecha, tema: r.tema, momento: r.momento },
+      persona: p ? { nombre: saludo(p), yaMarco: yaMarco(r, p.id) } : null,
     });
   }));
 
@@ -91,9 +105,10 @@ export function rutasPublicas(app, { db, ok, httpError, limiter }) {
       p = db.prepare(`SELECT p.id, p.nombres, p.apodo FROM personas p WHERE p.num_doc = ? AND ${MIEMBRO_SQL('p')}`).get(doc);
       if (!p) return res.json({ encontrado: false });
     }
-    marcar(r.id, p.id);
+    marcarAsistencia(db, r, p.id);
     recordar(req, res, p.id);
-    res.json({ encontrado: true, nombre: saludo(p) });
+    const e = estado(r.id, p.id);
+    res.json({ encontrado: true, nombre: saludo(p), momento: r.momento, sinEntrada: r.momento === 'salida' && !e.entrada });
   }));
 
   // Primera vez: deja sus datos; un coordinador lo aprueba y queda marcado.
@@ -111,9 +126,9 @@ export function rutasPublicas(app, { db, ok, httpError, limiter }) {
       const secure = req.secure ? '; Secure' : '';
       res.setHeader('Set-Cookie', `${DISP_COOKIE}=${disp}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}${secure}`);
     }
-    db.prepare(`INSERT INTO pendientes (reunion_id, nombres, apellidos, num_doc, celular, fecha_nac, retiro_texto, dispositivo)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(r.id, nombres, nombrePropio(b.apellidos), documento(b.documento), telefono(b.celular),
-      fecha(b.fecha_nac), limpiar(b.retiro_texto, 80), disp);
+    db.prepare(`INSERT INTO pendientes (reunion_id, nombres, apellidos, num_doc, celular, fecha_nac, retiro_texto, dispositivo, momento)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(r.id, nombres, nombrePropio(b.apellidos), documento(b.documento), telefono(b.celular),
+      fecha(b.fecha_nac), limpiar(b.retiro_texto, 80), disp, r.momento);
     res.json({ ok: true });
   }));
 }
@@ -131,8 +146,9 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
     const pid = Number(req.params.id);
     if (!enAlcance(req, pid)) throw httpError(404, 'Parroquia no encontrada');
     const ciclo = cicloDe(db, pid);
-    const reuniones = db.prepare(`SELECT r.id, r.fecha, r.hora, r.tema, r.abierta,
-        (SELECT COUNT(*) FROM asistencias a WHERE a.reunion_id = r.id) AS asistentes,
+    const reuniones = db.prepare(`SELECT r.id, r.fecha, r.hora, r.tema, r.abierta, r.momento, r.doble,
+        (SELECT COUNT(*) FROM asistencias a WHERE a.reunion_id = r.id AND ${COMPLETA()}) AS asistentes,
+        (SELECT COUNT(*) FROM asistencias a WHERE a.reunion_id = r.id AND NOT ${COMPLETA()}) AS incompletas,
         (SELECT COUNT(*) FROM pendientes x WHERE x.reunion_id = r.id) AS pendientes
       FROM reuniones r WHERE r.parroquia_id = ? ORDER BY r.fecha DESC, r.id DESC LIMIT 60`).all(pid);
     res.json({ ciclo, reuniones });
@@ -150,8 +166,8 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
 
   app.get('/api/reuniones/:id', ok((req, res) => {
     const r = reunionVisible(req, req.params.id);
-    const presentes = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo, a.metodo, a.hora FROM asistencias a
-      JOIN personas p ON p.id = a.persona_id WHERE a.reunion_id = ? ORDER BY a.hora DESC`).all(r.id);
+    const presentes = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo, a.metodo, a.hora, a.entrada, a.salida FROM asistencias a
+      JOIN personas p ON p.id = a.persona_id WHERE a.reunion_id = ? ORDER BY COALESCE(a.salida, a.hora) DESC`).all(r.id);
     const pendientes = db.prepare('SELECT id, nombres, apellidos, num_doc, celular, fecha_nac, retiro_texto, creado FROM pendientes WHERE reunion_id = ? ORDER BY id').all(r.id);
     for (const pe of pendientes) {
       // Sugerencia: ¿ya existe alguien con ese documento o nombre?
@@ -165,11 +181,12 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
   app.put('/api/reuniones/:id', ok((req, res) => {
     const r = reunionVisible(req, req.params.id);
     const b = req.body || {};
-    db.prepare('UPDATE reuniones SET fecha = ?, hora = ?, tema = ?, abierta = ? WHERE id = ?').run(
+    db.prepare('UPDATE reuniones SET fecha = ?, hora = ?, tema = ?, abierta = ?, momento = ? WHERE id = ?').run(
       b.fecha !== undefined ? fecha(b.fecha) || r.fecha : r.fecha,
       b.hora !== undefined ? limpiar(b.hora, 10) : r.hora,
       b.tema !== undefined ? limpiar(b.tema, 120) : r.tema,
-      b.abierta !== undefined ? (b.abierta ? 1 : 0) : r.abierta, r.id);
+      b.abierta !== undefined ? (b.abierta ? 1 : 0) : r.abierta,
+      ['entrada', 'salida'].includes(b.momento) ? b.momento : r.momento, r.id);
     log(req, 'editar', 'reunion', r.id);
     res.json({ ok: true });
   }));
@@ -188,7 +205,8 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
     const url = `${base}/a/${r.id}/${tokenQr(r)}`;
     const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#1F2937', light: '#FFFFFF' } });
     const resta = VENTANA_MS - (Date.now() % VENTANA_MS);
-    res.json({ url, svg, cambiaEnMs: resta, asistentes: db.prepare('SELECT COUNT(*) AS n FROM asistencias WHERE reunion_id = ?').get(r.id).n });
+    const c = db.prepare('SELECT SUM(entrada) AS entradas, COUNT(salida) AS salidas FROM asistencias WHERE reunion_id = ?').get(r.id);
+    res.json({ url, svg, cambiaEnMs: resta, momento: r.momento, asistentes: r.momento === 'salida' ? c.salidas : (c.entradas || 0) });
   }));
 
   // Lista de respaldo: miembros de la parroquia y quienes han venido a sus reuniones, con su asistencia del ciclo.
@@ -202,9 +220,10 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
       for (const w of q.split(' ')) { extra += ` AND (p.nombres || ' ' || p.apellidos || ' ' || p.apodo || ' ' || COALESCE(p.num_doc, '')) LIKE ?`; args.push(`%${w}%`); }
     }
     const filas = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo,
-        EXISTS (SELECT 1 FROM asistencias a WHERE a.reunion_id = ? AND a.persona_id = p.id) AS presente,
+        (SELECT a.entrada FROM asistencias a WHERE a.reunion_id = ?1 AND a.persona_id = p.id) AS entrada,
+        (SELECT a.salida IS NOT NULL FROM asistencias a WHERE a.reunion_id = ?1 AND a.persona_id = p.id) AS salida,
         (SELECT COUNT(*) FROM asistencias a JOIN reuniones rr ON rr.id = a.reunion_id
-          WHERE a.persona_id = p.id AND rr.parroquia_id = ? AND rr.fecha >= ?) AS ciclo
+          WHERE a.persona_id = p.id AND rr.parroquia_id = ? AND rr.fecha >= ? AND ${COMPLETA('a', 'rr')}) AS ciclo
       FROM personas p
       WHERE ${MIEMBRO_SQL('p')} AND (p.parroquia_id = ? OR EXISTS (SELECT 1 FROM asistencias a2 JOIN reuniones r2 ON r2.id = a2.reunion_id
         WHERE a2.persona_id = p.id AND r2.parroquia_id = ?))${extra}
@@ -216,13 +235,21 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
     const r = reunionVisible(req, req.params.id);
     const p = personaVisible(req, Number(req.body?.persona_id));
     if (!p) throw httpError(404, 'Persona no encontrada');
-    db.prepare(`INSERT OR IGNORE INTO asistencias (reunion_id, persona_id, metodo) VALUES (?, ?, 'manual')`).run(r.id, p.id);
+    // Por la lista se marca la entrada, la salida o ambas; sin momento, el momento actual de la reunión.
+    const m = req.body?.momento;
+    if (m === 'ambas') { marcarAsistencia(db, r, p.id, 'manual', 'entrada'); marcarAsistencia(db, r, p.id, 'manual', 'salida'); }
+    else marcarAsistencia(db, r, p.id, 'manual', m === 'entrada' || m === 'salida' ? m : r.momento);
     res.json({ ok: true });
   }));
 
   app.delete('/api/reuniones/:id/asistencias/:pid', ok((req, res) => {
     const r = reunionVisible(req, req.params.id);
-    db.prepare('DELETE FROM asistencias WHERE reunion_id = ? AND persona_id = ?').run(r.id, Number(req.params.pid));
+    const pid = Number(req.params.pid);
+    const m = req.query.momento;
+    if (m === 'entrada') db.prepare('UPDATE asistencias SET entrada = 0 WHERE reunion_id = ? AND persona_id = ?').run(r.id, pid);
+    else if (m === 'salida') db.prepare('UPDATE asistencias SET salida = NULL WHERE reunion_id = ? AND persona_id = ?').run(r.id, pid);
+    // Sin ninguna marca, se borra la fila.
+    db.prepare(`DELETE FROM asistencias WHERE reunion_id = ? AND persona_id = ? AND (?3 = '' OR (entrada = 0 AND salida IS NULL))`).run(r.id, pid, m === 'entrada' || m === 'salida' ? m : '');
     res.json({ ok: true });
   }));
 
@@ -245,7 +272,7 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
           VALUES (?, ?, ?, ?, ?, ?, ?)`).run(pe.nombres, pe.apellidos, pe.num_doc || null, pe.celular, pe.fecha_nac, r.parroquia_id,
           pe.retiro_texto || 'Registrado en reunión').lastInsertRowid);
       }
-      db.prepare(`INSERT OR IGNORE INTO asistencias (reunion_id, persona_id, metodo) VALUES (?, ?, 'qr')`).run(r.id, pid);
+      marcarAsistencia(db, r, pid, 'qr', pe.momento);
       if (pe.dispositivo) {
         db.prepare('INSERT INTO dispositivos (token, persona_id) VALUES (?, ?) ON CONFLICT(token) DO UPDATE SET persona_id = excluded.persona_id').run(pe.dispositivo, pid);
       }
@@ -270,8 +297,8 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
     if (!enAlcance(req, pid)) throw httpError(404, 'Parroquia no encontrada');
     const ciclo = cicloDe(db, pid);
     const total = db.prepare('SELECT COUNT(*) AS n FROM reuniones WHERE parroquia_id = ? AND fecha >= ?').get(pid, ciclo.desde).n;
-    const personas = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo, COUNT(a.reunion_id) AS asistencias,
-        MAX(r.fecha) AS ultima
+    const personas = db.prepare(`SELECT p.id, p.nombres, p.apellidos, p.apodo, SUM(${COMPLETA()}) AS asistencias,
+        SUM(NOT ${COMPLETA()}) AS incompletas, MAX(CASE WHEN ${COMPLETA()} THEN r.fecha END) AS ultima
       FROM asistencias a JOIN reuniones r ON r.id = a.reunion_id JOIN personas p ON p.id = a.persona_id
       WHERE r.parroquia_id = ? AND r.fecha >= ? GROUP BY p.id ORDER BY asistencias DESC, p.nombres`).all(pid, ciclo.desde);
     res.json({ ...ciclo, total, personas });
@@ -281,7 +308,8 @@ export function rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaV
   app.get('/api/personas/:id/asistencia', ok((req, res) => {
     const p = personaVisible(req, Number(req.params.id));
     if (!p) throw httpError(404, 'Persona no encontrada');
-    res.json(db.prepare(`SELECT r.id, r.fecha, r.tema, pq.nombre AS parroquia, a.metodo FROM asistencias a
+    res.json(db.prepare(`SELECT r.id, r.fecha, r.tema, pq.nombre AS parroquia, a.metodo, a.entrada, a.salida IS NOT NULL AS salida,
+        ${COMPLETA()} AS completa FROM asistencias a
       JOIN reuniones r ON r.id = a.reunion_id JOIN parroquias pq ON pq.id = r.parroquia_id
       WHERE a.persona_id = ? ORDER BY r.fecha DESC LIMIT 100`).all(p.id));
   }));

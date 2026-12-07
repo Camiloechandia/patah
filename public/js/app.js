@@ -274,7 +274,7 @@ async function vistaParroquia(id) {
     : 'Todavía no hay un retiro con fecha: el ciclo cuenta todas las reuniones.';
   $('#reuniones').innerHTML = rs.reuniones.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Fecha</th><th>Tema</th><th>Asistentes</th><th></th></tr></thead><tbody>
     ${rs.reuniones.map((x) => `<tr class="click" data-href="#/reunion/${x.id}"><td>${fechaLarga(x.fecha)}${x.hora ? ` <span class="hint">${esc(x.hora)}</span>` : ''}</td>
-      <td>${esc(x.tema)}</td><td><b>${x.asistentes}</b>${x.pendientes ? ` <span class="tag tag-orange">${x.pendientes} por aprobar</span>` : ''}</td>
+      <td>${esc(x.tema)}</td><td><b>${x.asistentes}</b>${x.incompletas ? ` <span class="hint" title="Marcaron solo la entrada o solo la salida">+${x.incompletas} incompletas</span>` : ''}${x.pendientes ? ` <span class="tag tag-orange">${x.pendientes} por aprobar</span>` : ''}</td>
       <td>${x.abierta ? '<span class="tag tag-green">Abierta</span>' : '<span class="tag">Cerrada</span>'}</td></tr>`).join('')}</tbody></table></div>`
     : '<p class="empty">Aún no hay reuniones. Crea la de hoy y muestra el QR.</p>';
   $$('#reuniones tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
@@ -940,7 +940,7 @@ async function vistaPersona(id) {
   if (id) {
     api('GET', `/api/personas/${id}/asistencia`).then((l) => {
       $('#asis').innerHTML = l.length ? `<p class="hint">${l.length} reuniones (últimas 100)</p><table class="list"><tbody>${l.map((a) =>
-        `<tr class="click" data-href="#/reunion/${a.id}"><td>${fechaLarga(a.fecha)}</td><td>${esc(a.parroquia)}</td><td>${esc(a.tema)}</td><td class="hint">${a.metodo === 'qr' ? 'QR' : 'Lista'}</td></tr>`).join('')}</tbody></table>`
+        `<tr class="click" data-href="#/reunion/${a.id}"><td>${fechaLarga(a.fecha)}</td><td>${esc(a.parroquia)}</td><td>${esc(a.tema)}</td><td class="hint">${a.metodo === 'qr' ? 'QR' : 'Lista'}${a.completa ? '' : ` <span class="tag tag-orange">${a.entrada ? 'sin salida' : 'sin entrada'}</span>`}</td></tr>`).join('')}</tbody></table>`
         : '<p class="hint">Todavía no ha asistido a reuniones.</p>';
       $$('#asis tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
     }).catch(() => {});
@@ -1035,6 +1035,7 @@ async function vistaReunion(id) {
     <div class="head"><h1>Reunión del ${fechaLarga(r.fecha)}</h1><span id="estadoTag"></span><span class="spacer"></span>
       <button class="btn btn-primary" id="verQr">📱 Mostrar QR</button>
       <button class="btn btn-ghost btn-sm" id="abrirCerrar"></button></div>
+    <div class="momento card" id="momento"></div>
     <form id="fe" class="row" style="margin-bottom:1rem">
       <input class="input" name="tema" value="${esc(r.tema)}" placeholder="Tema de la reunión" style="flex:1">
       <input class="input" name="fecha" type="date" value="${esc(r.fecha)}" style="width:auto">
@@ -1050,8 +1051,32 @@ async function vistaReunion(id) {
     $('#estadoTag').innerHTML = r.abierta ? '<span class="tag tag-green">Asistencia abierta</span>' : '<span class="tag">Asistencia cerrada</span>';
     $('#abrirCerrar').textContent = r.abierta ? 'Cerrar asistencia' : 'Abrir asistencia';
     $('#verQr').disabled = !r.abierta;
-    $('#tabPres').textContent = `Presentes (${r.presentes.length})`;
+    const completas = r.presentes.filter(completa).length;
+    $('#tabPres').textContent = r.doble ? `Asistencia (${completas} completas · ${r.presentes.length - completas} incompletas)` : `Presentes (${r.presentes.length})`;
+    if (!r.doble) { $('#momento').hidden = true; return; }
+    const ent = r.presentes.filter((x) => x.entrada).length;
+    const sal = r.presentes.filter((x) => x.salida).length;
+    $('#momento').innerHTML = `<div class="pasos">
+        <div class="paso ${r.momento === 'entrada' ? 'on' : 'ok'}"><b>1. Entrada</b><span>${ent} marcaron al llegar</span></div>
+        <div class="paso ${r.momento === 'salida' ? 'on' : ''}"><b>2. Salida</b><span>${sal} marcaron al final</span></div></div>
+      <p class="hint">${r.momento === 'entrada'
+        ? 'Ahora el QR marca la <b>entrada</b>. Al terminar la reunión, pasa a la salida y vuelve a mostrar el QR. Solo cuenta quien marque las dos.'
+        : 'Ahora el QR marca la <b>salida</b>. Quien no la marque queda con la asistencia incompleta.'}</p>
+      <button class="btn ${r.momento === 'entrada' ? 'btn-green' : 'btn-ghost'} btn-sm" id="cambiarMomento">${r.momento === 'entrada' ? '🏁 Terminó la reunión: pasar a la salida' : '↩ Volver a la entrada'}</button>`;
+    $('#cambiarMomento').onclick = async () => {
+      const nuevo = r.momento === 'entrada' ? 'salida' : 'entrada';
+      try { await api('PUT', `/api/reuniones/${id}`, { momento: nuevo, abierta: true }); r.momento = nuevo; r.abierta = 1; pintarCabecera(); if (nuevo === 'salida') mostrarQr(id, r); } catch (e) { toast(e.message, true); }
+    };
   };
+  const completa = (x) => !r.doble || (x.entrada && x.salida);
+  const horaCorta = (h) => new Date(`${h.replace(' ', 'T')}Z`).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+  const marcas = (x, editable) => r.doble ? `<span class="marcas">
+      <button class="marca ${x.entrada ? 'on' : ''}" data-m="entrada" data-id="${x.id}" ${editable ? '' : 'disabled'} title="Entrada">E${x.entrada && x.hora ? ` ${horaCorta(x.hora)}` : ''}</button>
+      <button class="marca ${x.salida ? 'on' : ''}" data-m="salida" data-id="${x.id}" ${editable ? '' : 'disabled'} title="Salida">S${x.salida && typeof x.salida === 'string' ? ` ${horaCorta(x.salida)}` : ''}</button></span>` : '';
+  const bindMarcas = () => $$('#cuerpo .marca').forEach((b) => { b.onclick = (e) => {
+    e.stopPropagation();
+    alternarMarca(Number(b.dataset.id), b.dataset.m, b.classList.contains('on'));
+  }; });
   const pintarPendientes = () => {
     $('#pend').innerHTML = r.pendientes.length ? `<section class="card" style="border:2px solid var(--orange)">
       <h2>Por aprobar (${r.pendientes.length})</h2><p class="hint">Escanearon el QR pero no los encontramos. Revisa y aprueba para marcar su asistencia.</p>
@@ -1071,26 +1096,41 @@ async function vistaReunion(id) {
   };
   const pintarCuerpo = async () => {
     if (tab === 'presentes') {
-      $('#cuerpo').innerHTML = r.presentes.length ? `<ul class="marcar-lista">${r.presentes.map((x) => `<li class="on" data-id="${x.id}">
-        <span class="box">✓</span><span class="n"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b> ${x.apodo ? `<small>(${esc(x.apodo)})</small>` : ''}</span>
-        <small>${x.metodo === 'qr' ? 'QR' : 'Lista'} · ${new Date(`${x.hora.replace(' ', 'T')}Z`).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })}</small></li>`).join('')}</ul>`
+      $('#cuerpo').innerHTML = r.presentes.length ? `${r.doble ? '<p class="hint">E = entrada, S = salida. Toca una marca para ponerla o quitarla.</p>' : ''}<ul class="marcar-lista">${r.presentes.map((x) => `<li class="${completa(x) ? 'on' : 'medio'}" data-id="${x.id}">
+        <span class="box">${completa(x) ? '✓' : '½'}</span><span class="n"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b> ${x.apodo ? `<small>(${esc(x.apodo)})</small>` : ''}</span>
+        ${r.doble ? marcas(x, true) : `<small>${x.metodo === 'qr' ? 'QR' : 'Lista'} · ${horaCorta(x.hora)}</small>`}</li>`).join('')}</ul>`
         : '<p class="empty">Nadie ha marcado todavía. Muestra el QR o usa la lista de respaldo.</p>';
-      $$('#cuerpo li').forEach((li) => { li.onclick = () => alternar(Number(li.dataset.id), true); });
+      if (r.doble) bindMarcas();
+      else $$('#cuerpo li').forEach((li) => { li.onclick = () => alternar(Number(li.dataset.id), true); });
       return;
     }
     $('#cuerpo').innerHTML = `<div class="toolbar"><input class="input" id="q" placeholder="Buscar por nombre, apodo o documento"></div>
-      <p class="hint">Toca un nombre para marcarlo o desmarcarlo. Están ordenados por quienes más vienen en este ciclo.</p><ul class="marcar-lista" id="ul"></ul>`;
+      <p class="hint">${r.doble ? `Toca un nombre para marcar la ${r.momento === 'salida' ? 'salida' : 'entrada'}, o toca E o S para marcar cada una.` : 'Toca un nombre para marcarlo o desmarcarlo.'} Están ordenados por quienes más vienen en este ciclo.</p><ul class="marcar-lista" id="ul"></ul>`;
     const cargar = async () => {
       lista = await api('GET', `/api/reuniones/${id}/lista?q=${encodeURIComponent($('#q')?.value || '')}`);
-      $('#ul').innerHTML = lista.map((x) => `<li class="${x.presente ? 'on' : ''}" data-id="${x.id}"><span class="box">${x.presente ? '✓' : ''}</span>
-        <span class="n"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b> ${x.apodo ? `<small>(${esc(x.apodo)})</small>` : ''}</span><small>${x.ciclo} en el ciclo</small></li>`).join('')
+      const marcado = (x) => (r.doble ? (r.momento === 'salida' ? x.salida : x.entrada) : x.entrada !== null);
+      $('#ul').innerHTML = lista.map((x) => `<li class="${(r.doble ? completa(x) : x.entrada !== null) ? 'on' : (x.entrada || x.salida) ? 'medio' : ''}" data-id="${x.id}" data-on="${marcado(x) ? 1 : 0}">
+        <span class="box">${(r.doble ? completa(x) : x.entrada !== null) ? '✓' : (x.entrada || x.salida) ? '½' : ''}</span>
+        <span class="n"><b>${esc(x.nombres)} ${esc(x.apellidos)}</b> ${x.apodo ? `<small>(${esc(x.apodo)})</small>` : ''}</span>${marcas(x, true)}<small>${x.ciclo} en el ciclo</small></li>`).join('')
         || '<li class="hint">No hay miembros con ese nombre. Si es alguien nuevo, créalo en Personas.</li>';
-      $$('#ul li[data-id]').forEach((li) => { li.onclick = () => { const on = li.classList.toggle('on'); li.querySelector('.box').textContent = on ? '✓' : ''; alternar(Number(li.dataset.id), !on); }; });
+      if (r.doble) {
+        bindMarcas();
+        $$('#ul li[data-id]').forEach((li) => { li.onclick = () => alternarMarca(Number(li.dataset.id), r.momento, li.dataset.on === '1'); });
+      } else $$('#ul li[data-id]').forEach((li) => { li.onclick = () => { const on = li.classList.toggle('on'); li.querySelector('.box').textContent = on ? '✓' : ''; alternar(Number(li.dataset.id), !on); }; });
     };
     let t;
     $('#q').oninput = () => { clearTimeout(t); t = setTimeout(cargar, 250); };
     cargar();
   };
+  async function alternarMarca(pid, momento, quitar) {
+    try {
+      if (quitar) await api('DELETE', `/api/reuniones/${id}/asistencias/${pid}?momento=${momento}`);
+      else await api('POST', `/api/reuniones/${id}/asistencias`, { persona_id: pid, momento });
+      r = await api('GET', `/api/reuniones/${id}`);
+      pintarCabecera();
+      pintarCuerpo();
+    } catch (e) { toast(e.message, true); }
+  }
   async function alternar(pid, quitar) {
     try {
       if (quitar) await api('DELETE', `/api/reuniones/${id}/asistencias/${pid}`);
@@ -1102,10 +1142,11 @@ async function vistaReunion(id) {
   }
   async function refrescar() {
     if (!location.hash.startsWith(`#/reunion/${id}`)) return clearInterval(pollReunion);
-    const antes = `${r.presentes.length}/${r.pendientes.length}`;
+    const firma = (x) => `${x.presentes.map((y) => `${y.id}${y.entrada}${y.salida ? 1 : 0}`).join()}/${x.pendientes.length}`;
+    const antes = firma(r);
     r = await api('GET', `/api/reuniones/${id}`);
     pintarCabecera();
-    if (`${r.presentes.length}/${r.pendientes.length}` !== antes) { pintarPendientes(); if (tab === 'presentes') pintarCuerpo(); }
+    if (firma(r) !== antes) { pintarPendientes(); if (tab === 'presentes') pintarCuerpo(); }
   }
   pintarCabecera(); pintarPendientes(); pintarCuerpo();
   pollReunion = setInterval(() => refrescar().catch(() => {}), 5000);
@@ -1124,9 +1165,9 @@ function mostrarQr(id, r) {
   const div = document.createElement('div');
   div.className = 'qr-screen';
   div.innerHTML = `<button class="btn btn-ghost close" style="color:#fff">✕ Cerrar</button>
-    <h1>${esc(r.parroquia)} · Escanea para marcar tu asistencia</h1>
+    <h1 id="qrTitulo">${esc(r.parroquia)} · Escanea para marcar tu asistencia</h1>
     <div class="qr" id="qrImg"></div><div class="bar"><i id="qrBar"></i></div>
-    <div><span class="count" id="qrCount">0</span><div>personas han marcado</div></div>`;
+    <div><span class="count" id="qrCount">0</span><div id="qrTexto">personas han marcado</div></div>`;
   document.body.appendChild(div);
   document.documentElement.requestFullscreen?.().catch(() => {});
   let vivo = true; let timer;
@@ -1138,6 +1179,10 @@ function mostrarQr(id, r) {
       const q = await api('GET', `/api/reuniones/${id}/qr`);
       div.querySelector('#qrImg').innerHTML = q.svg;
       div.querySelector('#qrCount').textContent = q.asistentes;
+      if (r.doble) {
+        div.querySelector('#qrTitulo').textContent = q.momento === 'salida' ? `${r.parroquia} · Antes de irte, escanea para marcar tu salida` : `${r.parroquia} · Escanea para marcar tu entrada`;
+        div.querySelector('#qrTexto').textContent = q.momento === 'salida' ? 'personas han marcado la salida' : 'personas han marcado la entrada';
+      }
       const bar = div.querySelector('#qrBar');
       bar.style.transition = 'none'; bar.style.width = `${(q.cambiaEnMs / 30000) * 100}%`;
       requestAnimationFrame(() => { bar.style.transition = `width ${q.cambiaEnMs}ms linear`; bar.style.width = '0%'; });
@@ -1156,11 +1201,11 @@ async function vistaCiclo(id) {
     <div class="crumbs"><a href="#/">Inicio</a> › <a href="#/parroquia/${p.id}">${esc(p.nombre)}</a> › Asistencia del ciclo</div>
     <div class="head"><h1>Asistencia del ciclo</h1></div>
     <p class="hint">${c.desde ? `Desde el Retiro ${romano(c.numero)} (${fechaLarga(c.desde)})` : 'Sin retiro con fecha: se cuentan todas las reuniones'} · ${c.total} reuniones.
-      Es un indicador más para escoger servidores, no un mínimo.</p>
+      Es un indicador más para escoger servidores, no un mínimo. Cuenta solo la asistencia completa (entrada y salida).</p>
     <section class="card table-wrap">${c.personas.length ? `<table class="list"><thead><tr><th>Persona</th><th>Asistencias</th><th></th><th>Última vez</th></tr></thead><tbody>
       ${c.personas.map((x) => { const pct = c.total ? Math.round((x.asistencias / c.total) * 100) : 0; return `<tr class="click" data-href="#/persona/${x.id}">
         <td><b>${esc(x.nombres)} ${esc(x.apellidos)}</b>${x.apodo ? ` <span class="hint">(${esc(x.apodo)})</span>` : ''}</td>
-        <td>${x.asistencias} de ${c.total}</td>
+        <td>${x.asistencias} de ${c.total}${x.incompletas ? ` <span class="hint" title="Marcaron solo la entrada o solo la salida">(+${x.incompletas} incompletas)</span>` : ''}</td>
         <td style="width:30%"><div style="background:var(--line);border-radius:4px;height:8px"><div style="width:${pct}%;background:var(--green);height:8px;border-radius:4px"></div></div></td>
         <td>${fechaLarga(x.ultima)}</td></tr>`; }).join('')}</tbody></table>` : '<p class="empty">Nadie ha asistido en este ciclo todavía.</p>'}</section>`);
   $$('tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
