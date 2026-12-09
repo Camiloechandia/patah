@@ -272,7 +272,8 @@ test('mesas y habitaciones: propuesta sin mezclar sexo ni rol, y ajustes a mano'
     for (let i = 1; i <= 3; i++) {
       const enMesa = cam.filter((x) => x.mesa === i);
       assert.ok(enMesa.length === 5, `mesa ${i} con 5 caminantes`);
-      assert.ok(enMesa.some((x) => x.sexo === 'M') && enMesa.some((x) => x.sexo === 'F'), 'mesa mezclada');
+      const H = enMesa.filter((x) => x.sexo === 'M').length;
+      assert.ok(H !== 1 && H !== enMesa.length - 1, `mesa ${i}: nunca un solo hombre o una sola mujer`);
       assert.equal(d.personas.filter((x) => x.rol === 'servidor' && x.mesa === i).length, 2);
     }
     const hermanos = cam.filter((x) => x.apellidos === 'Diaz Rojas');
@@ -291,8 +292,9 @@ test('mesas y habitaciones: propuesta sin mezclar sexo ni rol, y ajustes a mano'
       assert.ok(new Set(o.map((x) => x.sexo)).size <= 1, `sin mezclar sexo en ${hab.nombre}`);
       assert.ok(new Set(o.map((x) => x.rol)).size <= 1, `sin mezclar rol en ${hab.nombre}`);
       if (hab.rol) assert.ok(o.every((x) => x.rol === hab.rol && x.sexo === hab.sexo));
-      const mesas = o.filter((x) => x.rol === 'caminante').map((x) => x.mesa);
-      assert.equal(new Set(mesas).size, mesas.length, `quienes comparten mesa no comparten cuarto (${hab.nombre})`);
+      // Caminantes con compañeros de edad parecida (compartir mesa se evita solo si no aleja las edades).
+      const edades = o.filter((x) => x.rol === 'caminante').map((x) => x.edad);
+      if (edades.length > 1) assert.ok(Math.max(...edades) - Math.min(...edades) <= 3, `edades parecidas en ${hab.nombre}: ${edades}`);
     }
     assert.equal(d.personas.filter((x) => x.habitacion_id).length + h.sinCupo.length + h.sinSexo, 24, 'todos menos el que debe');
     // Copiar a otro retiro.

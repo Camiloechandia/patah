@@ -21,7 +21,64 @@ function personasLogistica(db, retiro) {
 const entra = (f, incluirInscritos) => f.rol === 'servidor' || f.estado === 'confirmado' || incluirInscritos || f.mesa || f.habitacion_id;
 
 // ---------- Mesas ----------
-// Caminantes: por edad (la mesa 1 los mayores) y balanceando hombres y mujeres; se evita poner hermanos juntos.
+const apellidosDe = (f) => clave(f.apellidos);
+// Costo de una mesa: un solo hombre o una sola mujer es casi prohibido; hermanos juntos, muy malo; y luego que las edades se parezcan.
+function costoMesa(lista) {
+  let c = 0;
+  const F = lista.filter((x) => x.sexo === 'F').length;
+  const M = lista.filter((x) => x.sexo === 'M').length;
+  if (F === 1) c += 1000;
+  if (M === 1) c += 1000;
+  const vistos = new Set();
+  for (const x of lista) {
+    const k = apellidosDe(x);
+    if (k.split(' ').length < 2) continue;
+    if (vistos.has(k)) c += 400; else vistos.add(k);
+  }
+  const e = lista.map((x) => x.edad).filter((v) => v !== null && v !== undefined);
+  if (e.length) { const mu = e.reduce((a, v) => a + v, 0) / e.length; c += e.reduce((a, v) => a + (v - mu) ** 2, 0); }
+  return c;
+}
+// Mejora por cambios (dos personas de mesas cercanas intercambian) y movimientos que no descuadren el tamaño de las mesas.
+function optimizarMesas(cam, mesaDe, N, movible) {
+  const total = cam.filter((f) => mesaDe.has(f.id)).length;
+  const [tMin, tMax] = [Math.floor(total / N), Math.ceil(total / N)];
+  const mesas = () => { const m = Array.from({ length: N + 1 }, () => []); for (const f of cam) if (mesaDe.has(f.id)) m[mesaDe.get(f.id)].push(f); return m; };
+  for (let vuelta = 0; vuelta < 60; vuelta++) {
+    let mejoro = false;
+    const m = mesas();
+    const costo = m.map(costoMesa);
+    for (let i = 1; i <= N && !mejoro; i++) {
+      for (let j = i + 1; j <= Math.min(N, i + 3) && !mejoro; j++) {
+        const base = costo[i] + costo[j];
+        let mejor = null;
+        for (const a of m[i]) {
+          if (!movible(a)) continue;
+          for (const b of m[j]) {
+            if (!movible(b)) continue;
+            const d = costoMesa([...m[i].filter((x) => x !== a), b]) + costoMesa([...m[j].filter((x) => x !== b), a]) - base;
+            if (d < -0.01 && (!mejor || d < mejor.d)) mejor = { d, a, b };
+          }
+        }
+        // Mover a una sola persona (si los tamaños lo permiten).
+        for (const [o, dst] of [[i, j], [j, i]]) {
+          if (m[o].length - 1 < tMin || m[dst].length + 1 > tMax) continue;
+          for (const a of m[o]) {
+            if (!movible(a)) continue;
+            const d = costoMesa(m[o].filter((x) => x !== a)) + costoMesa([...m[dst], a]) - base;
+            if (d < -0.01 && (!mejor || d < mejor.d)) mejor = { d, a, a2: dst, o };
+          }
+        }
+        if (mejor) {
+          if (mejor.b) { mesaDe.set(mejor.a.id, j); mesaDe.set(mejor.b.id, i); } else mesaDe.set(mejor.a.id, mejor.a2);
+          mejoro = true;
+        }
+      }
+    }
+    if (!mejoro) break;
+  }
+}
+// Caminantes: por edad (la mesa 1 los mayores), sin dejar a un solo hombre o una sola mujer en una mesa, y hermanos separados.
 // Soportes: los servidores marcados como soporte, repartidos para que cada mesa tenga hombres y mujeres.
 export function proponerMesas(db, retiro, { rehacer = false, incluirInscritos = false } = {}) {
   const N = Math.max(1, Number(retiro.config.numMesas) || 10);
@@ -37,20 +94,16 @@ export function proponerMesas(db, retiro, { rehacer = false, incluirInscritos = 
   };
   const porEdad = (a, b) => (b.edad ?? -1) - (a.edad ?? -1) || a.nombres.localeCompare(b.nombres);
 
+  // Manda la edad: franjas de edad del mismo tamaño (la mesa 1 los mayores). Después se hacen cambios entre mesas
+  // cercanas para que ninguna quede con un solo hombre o una sola mujer (mejor ninguno que uno solo) y para separar hermanos.
+  const fijos = new Set(rehacer ? [] : cam.filter((f) => mesaDe.has(f.id)).map((f) => f.id));
   if (rehacer) {
-    // Mesas del mismo tamaño; cada sexo se reparte por franjas de edad (la mesa 1 los mayores), así cada mesa queda
-    // con edades parecidas y mezclada.
-    const reparto = (total) => Array.from({ length: N }, (_, i) => Math.floor(total / N) + (i < total % N ? 1 : 0));
-    const mujeres = cam.filter((f) => f.sexo === 'F').sort(porEdad);
-    const otros = cam.filter((f) => f.sexo !== 'F').sort(porEdad);
-    const cap = reparto(cam.length);
-    const cupoF = reparto(mujeres.length).map((n, i) => Math.min(n, cap[i]));
-    let sobran = mujeres.length - cupoF.reduce((a, n) => a + n, 0);
-    for (let i = 0; i < N && sobran > 0; i++) { const d = Math.min(sobran, cap[i] - cupoF[i]); cupoF[i] += d; sobran -= d; }
-    const cupoO = cap.map((n, i) => n - cupoF[i]);
-    const llenar = (lista, cupos) => { let k = 0; cupos.forEach((n, i) => { for (let j = 0; j < n && k < lista.length; j++) mesaDe.set(lista[k++].id, i + 1); }); };
-    llenar(mujeres, cupoF);
-    llenar(otros, cupoO);
+    const orden = [...cam].sort(porEdad);
+    let k = 0;
+    for (let i = 0; i < N; i++) {
+      const n = Math.floor(orden.length / N) + (i < orden.length % N ? 1 : 0);
+      for (let j = 0; j < n; j++) mesaDe.set(orden[k++].id, i + 1);
+    }
   } else {
     const libres = cam.filter((f) => !mesaDe.has(f.id)).sort(porEdad);
     const cap = Math.ceil(cam.length / N);
@@ -58,33 +111,15 @@ export function proponerMesas(db, retiro, { rehacer = false, incluirInscritos = 
       const m = porMesa(cam);
       let mejor = null;
       for (let i = 1; i <= N; i++) {
-        const lleno = m[i].length >= cap;
-        const mismoSexo = m[i].filter((x) => x.sexo === f.sexo).length;
         const edades = m[i].map((x) => x.edad).filter((e) => e !== null);
         const dEdad = edades.length && f.edad !== null ? Math.abs(edades.reduce((a, e) => a + e, 0) / edades.length - f.edad) : 0;
-        const puntaje = (lleno ? 1000 : 0) + m[i].length * 3 + mismoSexo * 2 + dEdad * 4;
+        const puntaje = (m[i].length >= cap ? 1000 : 0) + m[i].length * 3 + dEdad * 4;
         if (!mejor || puntaje < mejor.p) mejor = { i, p: puntaje };
       }
       mesaDe.set(f.id, mejor.i);
     }
   }
-
-  // Hermanos (mismos dos apellidos) en la misma mesa: se cambia uno con alguien del mismo sexo de la mesa vecina.
-  const apellidos = (f) => clave(f.apellidos);
-  for (let vuelta = 0; vuelta < 3; vuelta++) {
-    const m = porMesa(cam);
-    for (let i = 1; i <= N; i++) {
-      const vistos = new Map();
-      for (const f of m[i]) {
-        const k = apellidos(f);
-        if (k.split(' ').length < 2) continue;
-        if (!vistos.has(k)) { vistos.set(k, f); continue; }
-        const vecina = i < N ? i + 1 : i - 1;
-        const otro = vecina >= 1 && m[vecina].find((x) => x.sexo === f.sexo && apellidos(x) !== k);
-        if (otro) { mesaDe.set(f.id, vecina); mesaDe.set(otro.id, i); }
-      }
-    }
-  }
+  optimizarMesas(cam, mesaDe, N, (f) => !fijos.has(f.id));
 
   // Soportes.
   if (rehacer) for (const f of sop) mesaDe.delete(f.id);
@@ -121,27 +156,32 @@ export function proponerHabitaciones(db, retiro, { rehacer = false, incluirInscr
   };
   const sinCupo = [];
   const sinSexo = todos.filter((f) => !f.sexo && !cuarto.has(f.id));
-  const orden = (a, b) => (a.mesa || 99) - (b.mesa || 99) || (b.edad ?? 0) - (a.edad ?? 0) || a.nombres.localeCompare(b.nombres);
+  // Por edad: así los compañeros de cuarto tienen edades parecidas.
+  const orden = (a, b) => (b.edad ?? 0) - (a.edad ?? 0) || a.nombres.localeCompare(b.nombres);
   const grupos = [['caminante', 'F'], ['caminante', 'M'], ['servidor', 'F'], ['servidor', 'M']];
   const pendientes = new Map(grupos.map(([rol, sexo]) => [`${rol}${sexo}`, todos.filter((f) => f.rol === rol && f.sexo === sexo && !cuarto.has(f.id)).sort(orden)]));
 
   const llenar = (lista, rol, sexo, soloExactos) => {
+    const apto = (h) => {
+      if (soloExactos ? (h.rol !== rol || h.sexo !== sexo) : ((h.rol && h.rol !== rol) || (h.sexo && h.sexo !== sexo))) return false;
+      if (ocupantes(h).length >= h.capacidad) return false;
+      const g = grupoDe(h);
+      return !g || (g.rol === rol && g.sexo === sexo);
+    };
     while (lista.length) {
-      const f = lista[0];
-      // Quienes comparten mesa preferiblemente no comparten cuarto: así se conocen más personas.
-      const aptos = habs.filter((h) => {
-        if (soloExactos ? (h.rol !== rol || h.sexo !== sexo) : ((h.rol && h.rol !== rol) || (h.sexo && h.sexo !== sexo))) return false;
-        const o = ocupantes(h);
-        if (o.length >= h.capacidad) return false;
-        const g = grupoDe(h);
-        return !g || (g.rol === rol && g.sexo === sexo);
-      });
+      const aptos = habs.filter(apto);
       if (!aptos.length) return;
-      const sinSuMesa = aptos.filter((h) => !f.mesa || !ocupantes(h).some((x) => x.mesa === f.mesa));
-      const opciones = sinSuMesa.length ? sinSuMesa : aptos;
-      const empezado = opciones.find((h) => ocupantes(h).length > 0);
-      cuarto.set(f.id, (empezado || opciones[0]).id);
-      lista.shift();
+      // Se llena cuarto por cuarto. Entre los siguientes de edad parecida, se escoge a alguien que no sea de la mesa
+      // de quienes ya están en el cuarto (preferible que los de la misma mesa no compartan cuarto).
+      const h = aptos.find((x) => ocupantes(x).length > 0) || aptos[0];
+      const dentro = ocupantes(h);
+      // Compartir mesa "cuesta" como 2 años de diferencia: así gana la edad parecida, y entre iguales, otra mesa.
+      const edades = dentro.map((y) => y.edad).filter((e) => e !== null);
+      const media = edades.length ? edades.reduce((x, e) => x + e, 0) / edades.length : null;
+      const costo = (x) => (media === null || x.edad === null ? 0 : Math.abs(x.edad - media)) + (x.mesa && dentro.some((y) => y.mesa === x.mesa) ? 2 : 0);
+      const f = lista.slice(0, 8).reduce((m, x) => (costo(x) < costo(m) ? x : m), lista[0]);
+      cuarto.set(f.id, h.id);
+      lista.splice(lista.indexOf(f), 1);
     }
   };
   for (const exactos of [true, false]) for (const [rol, sexo] of grupos) llenar(pendientes.get(`${rol}${sexo}`), rol, sexo, exactos);

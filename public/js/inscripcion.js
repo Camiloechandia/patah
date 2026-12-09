@@ -64,12 +64,6 @@ function formulario(info) {
     ${cam ? `<section class="card"><h2>Retiro sorpresa</h2>
       <label class="check"><input type="checkbox" name="sorpresa"> Estoy inscribiendo a alguien que no sabe que va al retiro</label>
       <p class="hint">Si es sorpresa, el equipo no llamará ni escribirá a su celular. Pon tu número como contacto 1.</p></section>` : ''}
-    ${!cam && info.prendas.length ? `<section class="card"><h2>Prendas del retiro</h2>
-      <p class="hint">${info.prendas.map((p) => `${esc(p.nombre)}: ${dinero(p.precio, info.moneda)}`).join(' · ')}</p>
-      <div class="pedido pedido-head hint"><span>Prenda</span><span>Color</span><span>Talla</span><span>Cant.</span></div>
-      <div id="pedidos">${filaPedido(0)}</div>
-      <button type="button" class="btn btn-ghost btn-sm" id="otraPrenda">+ Otra prenda</button>
-      <p class="hint" id="totalPrendas"></p></section>` : ''}
     <section class="card">
       <label class="field"><span>¿Algo más que debamos saber?</span><textarea class="input" name="mensaje"></textarea></label>
       <label class="check"><input type="checkbox" name="autorizaDatos"> Autorizo a PATAH a guardar y usar estos datos solo para organizar el retiro y las reuniones del grupo. *</label>
@@ -126,7 +120,7 @@ function formulario(info) {
       $app.innerHTML = `<div class="card big-ok"><div class="icon">🙌</div><h2>¡Listo, ${esc(r.nombre)}!</h2>
         <p>Tu inscripción quedó registrada.</p>
         ${cam ? `<p>${info.valorRetiro ? `El valor del retiro es <b>${dinero(info.valorRetiro, info.moneda)}</b>. ` : ''}Tu cupo queda asegurado cuando completes el pago. Un coordinador te contará cómo pagar.</p>` : ''}
-        ${r.totalPrendas ? `<p>Tus prendas suman <b>${dinero(r.totalPrendas, info.moneda)}</b>.</p>` : ''}
+        ${info.pedidosAbiertos ? `<p><a class="btn btn-ghost" href="/prendas/${encodeURIComponent(codigo)}">👕 Pedir prendas del retiro</a></p>` : ''}
         ${!r.nuevo ? '<p class="hint">Ya teníamos tus datos. Si cambiaste algo, el coordinador lo revisará.</p>' : ''}</div>`;
       window.scrollTo(0, 0);
     } catch (ex) { err.textContent = ex.message; btn.disabled = false; err.scrollIntoView({ block: 'center' }); }

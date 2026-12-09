@@ -28,7 +28,59 @@ export function rutasInscripcion(app, { db, ok, httpError, limiter }) {
       edadMax: rol === 'caminante' ? c.edadCaminanteMax : c.edadServidorMax,
       tallas: [...new Set((c.prendas || []).flatMap((p) => p.tallas || []))],
       prendas: rol === 'servidor' ? (c.prendas || []) : [],
+      pedidosAbiertos: !!r.pedidos_abiertos && (c.prendas || []).length > 0,
     });
+  }));
+
+  // ---------- Enlace aparte para pedir prendas ----------
+  // La persona se identifica con documento y fecha de nacimiento, y debe estar inscrita en el retiro.
+  function retiroPrendas(codigo) {
+    const r = codigo && db.prepare(`SELECT r.*, c.nombre AS ciudad, c.moneda AS moneda_ciudad, pq.nombre AS parroquia FROM retiros r
+      JOIN ciudades c ON c.id = r.ciudad_id JOIN parroquias pq ON pq.id = r.parroquia_id WHERE r.codigo = ?`).get(String(codigo));
+    if (!r) throw httpError(404, 'Este enlace no existe');
+    if (!r.pedidos_abiertos) throw httpError(410, 'Los pedidos de prendas para este retiro están cerrados');
+    return { ...r, config: cfg(r) };
+  }
+  function quien(r, b) {
+    const doc = documento(b.num_doc);
+    const nac = fecha(b.fecha_nac);
+    if (!doc || !nac) throw httpError(400, 'Escribe tu documento y tu fecha de nacimiento');
+    const p = db.prepare(`SELECT p.id, p.nombres, p.apodo FROM personas p JOIN participaciones pa ON pa.persona_id = p.id
+      WHERE p.num_doc = ? AND p.fecha_nac = ? AND pa.retiro_id = ? AND pa.estado <> 'retirado'`).get(doc, nac, r.id);
+    if (!p) throw httpError(404, 'No te encontramos en este retiro. Revisa los datos o inscríbete primero.');
+    return p;
+  }
+  const misPedidos = (r, pid) => db.prepare('SELECT prenda, color, talla, cantidad, precio FROM pedidos WHERE retiro_id = ? AND persona_id = ? ORDER BY id').all(r.id, pid);
+
+  app.get('/api/publico/prendas/:codigo', limiter, ok((req, res) => {
+    const r = retiroPrendas(req.params.codigo);
+    res.json({ retiro: { numero: r.numero, ciudad: r.ciudad, parroquia: r.parroquia, fecha_inicio: r.fecha_inicio },
+      moneda: r.config.moneda || r.moneda_ciudad, prendas: r.config.prendas || [] });
+  }));
+
+  app.post('/api/publico/prendas/:codigo/consultar', limiter, ok((req, res) => {
+    const r = retiroPrendas(req.params.codigo);
+    const p = quien(r, req.body || {});
+    res.json({ nombre: p.apodo || p.nombres.split(' ')[0], pedidos: misPedidos(r, p.id) });
+  }));
+
+  app.post('/api/publico/prendas/:codigo', limiter, ok((req, res) => {
+    const r = retiroPrendas(req.params.codigo);
+    const b = req.body || {};
+    const p = quien(r, b);
+    const pedidos = (Array.isArray(b.pedidos) ? b.pedidos : []).slice(0, 10).map((x) => {
+      const prenda = (r.config.prendas || []).find((y) => y.nombre === x.prenda);
+      const cantidad = Math.round(Number(x.cantidad) || 0);
+      return prenda && cantidad > 0 ? { prenda: prenda.nombre, color: limpiar(x.color, 30), talla: limpiar(x.talla, 10).toUpperCase(), cantidad: Math.min(cantidad, 10), precio: prenda.precio || 0 } : null;
+    }).filter(Boolean);
+    tx(db, () => {
+      db.prepare('DELETE FROM pedidos WHERE retiro_id = ? AND persona_id = ?').run(r.id, p.id);
+      const ins = db.prepare('INSERT INTO pedidos (retiro_id, persona_id, prenda, color, talla, cantidad, precio) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      for (const x of pedidos) ins.run(r.id, p.id, x.prenda, x.color, x.talla, x.cantidad, x.precio);
+      db.prepare('INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, detalle) VALUES (NULL, ?, ?, ?, ?)')
+        .run('pedido en linea', 'retiro', r.id, JSON.stringify({ persona: p.id, n: pedidos.length }));
+    });
+    res.json({ ok: true, nombre: p.apodo || p.nombres.split(' ')[0], total: pedidos.reduce((a, x) => a + x.cantidad * x.precio, 0), pedidos: misPedidos(r, p.id) });
   }));
 
   app.post('/api/publico/inscripcion/:codigo/:rol', limiter, ok((req, res) => {
@@ -109,7 +161,7 @@ export function rutasInscripcion(app, { db, ok, httpError, limiter }) {
         db.prepare(`INSERT INTO participaciones (persona_id, retiro_id, rol, estado, sorpresa, datos) VALUES (?, ?, ?, 'inscrito', ?, ?)`)
           .run(id, r.id, rol, sorpresa, JSON.stringify(datos));
       }
-      if (rol === 'servidor') {
+      if (rol === 'servidor' && pedidos.length) {
         db.prepare('DELETE FROM pedidos WHERE retiro_id = ? AND persona_id = ?').run(r.id, id);
         for (const x of pedidos) db.prepare('INSERT INTO pedidos (retiro_id, persona_id, prenda, color, talla, cantidad, precio) VALUES (?, ?, ?, ?, ?, ?, ?)').run(r.id, id, x.prenda, x.color, x.talla, x.cantidad, x.precio);
       }

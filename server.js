@@ -9,6 +9,7 @@ import { leerExcel, vistaPrevia, confirmarImportacion } from './src/importar.js'
 import { rutasPagos, recalcularEstados } from './src/pagos.js';
 import { rutasInscripcion } from './src/inscripcion.js';
 import { rutasLogistica } from './src/logistica.js';
+import { rutasPrograma } from './src/programa.js';
 import { rutasPublicas, rutasPrivadas, MIEMBRO_SQL as miembroSql } from './src/reuniones.js';
 import { limpiar, nombrePropio, telefono, documento, tipoDocumento, fecha } from './src/normalizar.js';
 
@@ -358,13 +359,14 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     if (numero !== r.numero && db.prepare('SELECT 1 FROM retiros WHERE ciudad_id = ? AND numero = ?').get(r.ciudad_id, numero)) {
       throw httpError(409, `Ya existe el retiro ${numero} en ${r.ciudad}`);
     }
-    db.prepare('UPDATE retiros SET numero = ?, fecha_inicio = ?, fecha_fin = ?, lugar = ?, estado = ?, config = ?, inscripciones = ? WHERE id = ?').run(
+    db.prepare('UPDATE retiros SET numero = ?, fecha_inicio = ?, fecha_fin = ?, lugar = ?, estado = ?, config = ?, inscripciones = ?, pedidos_abiertos = ? WHERE id = ?').run(
       numero, b.fecha_inicio !== undefined ? fecha(b.fecha_inicio) : r.fecha_inicio,
       b.fecha_fin !== undefined ? fecha(b.fecha_fin) : r.fecha_fin,
       b.lugar !== undefined ? limpiar(b.lugar, 120) : r.lugar,
       b.estado === 'realizado' || b.estado === 'preparacion' ? b.estado : r.estado,
       JSON.stringify(b.config !== undefined ? { ...limpiarConfig(b.config), moneda: limpiar(b.config.moneda || r.config.moneda, 3).toUpperCase() } : r.config),
       b.inscripciones !== undefined ? (b.inscripciones ? 1 : 0) : r.inscripciones,
+      b.pedidos_abiertos !== undefined ? (b.pedidos_abiertos ? 1 : 0) : r.pedidos_abiertos,
       r.id);
     // Si cambió el valor del retiro, se recalcula quién ya pagó todo.
     recalcularEstados(db, retiroVisible(req, r.id));
@@ -406,7 +408,11 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
     const rol = ['caminante', 'servidor'].includes(b.rol) ? b.rol : pa.rol;
     const sorpresa = b.sorpresa === undefined ? pa.sorpresa : (b.sorpresa ? 1 : 0);
     db.prepare('UPDATE participaciones SET estado = ?, rol = ?, sorpresa = ? WHERE id = ?').run(estado, rol, sorpresa, pa.id);
-    if (estado === 'retirado' || rol !== pa.rol) db.prepare('UPDATE participaciones SET mesa = NULL, soporte = 0, habitacion_id = NULL WHERE id = ?').run(pa.id);
+    if (estado === 'retirado' || rol !== pa.rol) {
+      db.prepare('UPDATE participaciones SET mesa = NULL, soporte = 0, habitacion_id = NULL WHERE id = ?').run(pa.id);
+      db.prepare('DELETE FROM funcion_personas WHERE participacion_id = ?').run(pa.id);
+      db.prepare('DELETE FROM programa_personas WHERE participacion_id = ?').run(pa.id);
+    }
     if (rol === 'caminante' && estado !== 'retirado') recalcularEstados(db, retiroVisible(req, pa.retiro_id), pa.persona_id);
     log(req, 'editar', 'participacion', pa.id);
     res.json({ ok: true });
@@ -505,12 +511,14 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   rutasPrivadas(app, { db, ok, httpError, log, enAlcance, personaVisible });
   rutasPagos(app, { db, ok, httpError, log, retiroVisible });
   rutasLogistica(app, { db, ok, httpError, log, retiroVisible, filtroPersonas });
+  rutasPrograma(app, { db, ok, httpError, log, retiroVisible });
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'No existe' }));
 
   // ---------- Pantallas ----------
   app.use(express.static(path.join(__dirname, 'public'), { index: false, maxAge: 0 }));
   app.get('/inscripcion/:codigo/:rol', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'inscripcion.html')));
+  app.get('/prendas/:codigo', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'prendas.html')));
   app.get('/a/:rid/:token', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'asistir.html')));
   app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 

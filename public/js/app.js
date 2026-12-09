@@ -495,12 +495,17 @@ async function panelPrendas(r, recargar) {
   const total = d.totales.reduce((a, x) => a + x.valor, 0);
   const personas = cuentas.personas;
   $('#panel').innerHTML = `
+    <div class="card" style="margin-bottom:1rem"><div class="row"><h3 style="flex:1;margin:0">Enlace para pedir prendas</h3>
+      <label class="check" style="margin:0"><input type="checkbox" id="pedAbiertos" ${r.pedidos_abiertos ? 'checked' : ''}> Recibiendo pedidos</label></div>
+      ${r.pedidos_abiertos ? `<p class="hint">Cualquier inscrito en el retiro (caminante o servidor) pide con su documento y fecha de nacimiento, y puede volver a cambiar su pedido.</p>
+      <div class="linkbox"><input class="input" readonly value="${esc(`${location.origin}/prendas/${r.codigo}`)}"><button type="button" class="btn btn-ghost btn-sm copiar">Copiar</button></div>`
+        : '<p class="hint">Los pedidos en línea están cerrados.</p>'}</div>
     ${d.prendas.length ? '' : `<p class="notice">Este retiro no tiene prendas en el catálogo. Agrégalas en la configuración de la ciudad (⚙️ Configurar ciudad).</p>`}
     <h3>Para mandar a hacer</h3>
     ${d.totales.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Prenda</th><th>Color</th><th>Talla</th><th>Cantidad</th><th>Valor</th></tr></thead><tbody>
       ${d.totales.map((x) => `<tr><td>${esc(x.prenda)}</td><td>${esc(x.color)}</td><td>${esc(x.talla)}</td><td><b>${x.cantidad}</b></td><td>${dinero(x.valor, m)}</td></tr>`).join('')}
       <tr><td colspan="3"><b>Total</b></td><td><b>${d.totales.reduce((a, x) => a + x.cantidad, 0)}</b></td><td><b>${dinero(total, m)}</b></td></tr></tbody></table></div>`
-      : '<p class="hint">Nadie ha pedido prendas todavía. Los servidores las piden al inscribirse en línea, o agrégalas aquí.</p>'}
+      : '<p class="hint">Nadie ha pedido prendas todavía. Abre el enlace para pedir prendas, o agrégalas aquí.</p>'}
     ${d.prendas.length ? `<h3>Agregar pedido</h3><form id="fp" class="form-grid">
       <label class="field"><span>Persona</span><select class="input" name="persona_id" required><option value="">—</option>
         ${personas.map((x) => `<option value="${x.id}">${esc(x.nombres)} ${esc(x.apellidos)}</option>`).join('')}</select></label>
@@ -514,6 +519,14 @@ async function panelPrendas(r, recargar) {
       ${d.pedidos.map((x) => `<tr><td><a href="#/persona/${x.persona_id}">${esc(x.nombres)} ${esc(x.apellidos)}</a></td><td>${esc(x.prenda)}</td><td>${esc(x.color)}</td><td>${esc(x.talla)}</td>
         <td>${x.cantidad}</td><td>${dinero(x.cantidad * x.precio, m)}</td><td><button class="btn btn-danger btn-sm quitarPedido" data-id="${x.id}">Quitar</button></td></tr>`).join('')}
       </tbody></table></div><p class="hint">Los pagos de prendas se registran en la pestaña Pagos y cobros.</p>` : '<p class="hint">Sin pedidos.</p>'}`;
+  $('#pedAbiertos').onchange = async (e) => {
+    try { await api('PUT', `/api/retiros/${r.id}`, { pedidos_abiertos: e.target.checked }); recargar(); } catch (err) { toast(err.message, true); }
+  };
+  $$('#panel .copiar').forEach((b) => { b.onclick = async () => {
+    const i = b.previousElementSibling; i.select();
+    try { await navigator.clipboard.writeText(i.value); } catch { document.execCommand('copy'); }
+    toast('Enlace copiado');
+  }; });
   const fp = $('#fp');
   if (fp) {
     const opciones = () => {
@@ -572,7 +585,10 @@ async function panelMesas(r) {
       const c = cam.filter((x) => x.mesa === n).sort((a, b) => (b.edad ?? 0) - (a.edad ?? 0));
       const s = visibles.filter((x) => x.rol === 'servidor' && x.mesa === n);
       const edades = c.map((x) => x.edad).filter((e) => e !== null);
+      const hH = c.filter((x) => x.sexo === 'M').length; const hF = c.filter((x) => x.sexo === 'F').length;
+      const solo = hH === 1 ? 'un solo hombre' : hF === 1 ? 'una sola mujer' : '';
       return `<div class="mesa card"><h3>Mesa ${n} <span class="hint">${c.length} caminantes${edades.length ? ` · ${Math.min(...edades)}–${Math.max(...edades)} años` : ''} · ${c.filter((x) => x.sexo === 'F').length}M ${c.filter((x) => x.sexo === 'M').length}H</span></h3>
+        ${solo ? `<p class="no-print"><span class="tag tag-red">Ojo: ${solo}</span></p>` : ''}
         <p class="sub">Soportes${s.length < d.soportesPorMesa ? ` <span class="tag tag-orange">faltan ${d.soportesPorMesa - s.length}</span>` : ''}</p><ul>${s.map(fila).join('')}</ul>
         <input class="input addSoporte no-print" data-mesa="${n}" list="listaServidores" placeholder="+ Añadir soporte: escribe el nombre…" autocomplete="off">
         <p class="sub">Caminantes</p><ul>${c.map(fila).join('') || '<li class="hint">—</li>'}</ul></div>`;
@@ -588,7 +604,7 @@ async function panelMesas(r) {
         <button class="btn btn-ghost btn-sm" id="completar" title="Deja quietos a quienes ya tienen mesa">Ubicar solo a los que faltan</button>
         <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button></div>
       <label class="check no-print"><input type="checkbox" id="inclInscritos" ${incluirInscritosLog ? 'checked' : ''}> Incluir caminantes que aún no han pagado todo</label>
-      <p class="hint no-print">La propuesta reparte a los caminantes por edad (la mesa 1 los mayores), mezcla hombres y mujeres, separa hermanos y pone los soportes elegidos abajo. Después mueve a quien quieras con el selector.</p>
+      <p class="hint no-print">La propuesta reparte a los caminantes por edad (la mesa 1 los mayores). Manda la edad, pero ninguna mesa queda con un solo hombre o una sola mujer (mejor ninguno que uno solo), y los hermanos quedan separados. Después mueve a quien quieras con el selector.</p>
       <details class="card no-print"><summary><b>Soportes: ${sop.length} de ${servidores.length} servidores</b> <span class="hint">(se necesitan ${N * d.soportesPorMesa})</span></summary>
         <p class="hint">Marca qué servidores acompañan una mesa. Los demás quedan para logística, cocina, etc.</p>
         <input class="input" id="filtroSop" placeholder="Escribe un nombre para buscar…" style="margin-bottom:.6rem" autocomplete="off">
@@ -718,7 +734,7 @@ async function panelHabitaciones(r) {
         <button class="btn btn-ghost btn-sm" id="completar" title="Deja quietos a quienes ya tienen cuarto">Ubicar solo a los que faltan</button>
         <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button></div>
         <label class="check no-print"><input type="checkbox" id="inclInscritos" ${incluirInscritosLog ? 'checked' : ''}> Incluir caminantes que aún no han pagado todo</label>
-        <p class="hint no-print">Conviene armar las mesas primero: la propuesta procura que quienes comparten mesa no compartan cuarto. Puedes mover a quien quieras; si algo no cuadra, el cuarto muestra un aviso.</p>` : ''}
+        <p class="hint no-print">La propuesta junta a caminantes de edades parecidas y, si no aleja las edades, evita que compartan cuarto quienes comparten mesa. Puedes mover a quien quieras; si algo no cuadra, el cuarto muestra un aviso.</p>` : ''}
       ${sinCuarto.length && habs.length ? `<div class="card no-print"><h3>Sin cuarto (${sinCuarto.length})</h3><ul class="plana">${sinCuarto.map(fila).join('')}</ul></div>` : ''}
       <h2 class="print-only">${esc(nombreRetiro(r))} · Habitaciones</h2>
       ${alas.map((a) => `${a ? `<h3 class="ala">${esc(a)}</h3>` : ''}<div class="mesas">${habs.filter((h) => h.ala === a).map(tarjeta).join('')}</div>`).join('')}`;

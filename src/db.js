@@ -161,6 +161,47 @@ CREATE TABLE IF NOT EXISTS dispositivos (
   creado TEXT NOT NULL DEFAULT (datetime('now'))
 );
 -- Pagos: del retiro (caminantes) y de prendas (cualquiera). medio 'formulario' = importado del Excel.
+-- Funciones (equipos): líder y apoyos por actividad. dia 0 = general, 1 = primer día del retiro, etc.
+CREATE TABLE IF NOT EXISTS funciones (
+  id INTEGER PRIMARY KEY,
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  nombre TEXT NOT NULL,
+  dia INTEGER NOT NULL DEFAULT 0,
+  orden INTEGER NOT NULL DEFAULT 0,
+  notas TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS funcion_personas (
+  funcion_id INTEGER NOT NULL REFERENCES funciones(id) ON DELETE CASCADE,
+  participacion_id INTEGER NOT NULL REFERENCES participaciones(id) ON DELETE CASCADE,
+  lider INTEGER NOT NULL DEFAULT 0,
+  nota TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (funcion_id, participacion_id)
+);
+-- Minuto a minuto: actividades por día y hora. responsables = texto libre (quien no es servidor: S.C, sacerdote…).
+CREATE TABLE IF NOT EXISTS programa (
+  id INTEGER PRIMARY KEY,
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  dia INTEGER NOT NULL DEFAULT 1,
+  hora TEXT NOT NULL DEFAULT '',
+  actividad TEXT NOT NULL,
+  descripcion TEXT NOT NULL DEFAULT '',
+  material TEXT NOT NULL DEFAULT '',
+  lugar TEXT NOT NULL DEFAULT '',
+  responsables TEXT NOT NULL DEFAULT '',
+  funcion_id INTEGER REFERENCES funciones(id) ON DELETE SET NULL,
+  orden INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS programa_personas (
+  programa_id INTEGER NOT NULL REFERENCES programa(id) ON DELETE CASCADE,
+  participacion_id INTEGER NOT NULL REFERENCES participaciones(id) ON DELETE CASCADE,
+  PRIMARY KEY (programa_id, participacion_id)
+);
+CREATE TABLE IF NOT EXISTS programa_dias (
+  retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
+  dia INTEGER NOT NULL,
+  nota TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (retiro_id, dia)
+);
 CREATE TABLE IF NOT EXISTS pagos (
   id INTEGER PRIMARY KEY,
   retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
@@ -227,6 +268,7 @@ function migrar(db) {
   const rcols = new Set(db.prepare('PRAGMA table_info(retiros)').all().map((c) => c.name));
   if (!rcols.has('codigo')) db.exec("ALTER TABLE retiros ADD COLUMN codigo TEXT NOT NULL DEFAULT ''");
   if (!rcols.has('inscripciones')) db.exec("ALTER TABLE retiros ADD COLUMN inscripciones INTEGER NOT NULL DEFAULT 0");
+  if (!rcols.has('pedidos_abiertos')) db.exec("ALTER TABLE retiros ADD COLUMN pedidos_abiertos INTEGER NOT NULL DEFAULT 0");
   // Asistencia con entrada y salida: las reuniones viejas (de antes del cambio) cuentan con una sola marca.
   const ucols = new Set(db.prepare('PRAGMA table_info(reuniones)').all().map((c) => c.name));
   if (!ucols.has('doble')) {
