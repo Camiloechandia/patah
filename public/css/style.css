@@ -206,3 +206,10 @@ details > summary { cursor: pointer; }
 .sexo-grid.scroll { max-height: 260px; overflow-y: auto; padding-right: .3rem; }
 .addSoporte { margin-top: .4rem; font-size: .85rem; padding: .4em .6em; }
 #gridSop label[hidden] { display: none; }
+
+/* Funciones y minuto a minuto */
+.pre { white-space: pre-line; }
+table.prog td { vertical-align: top; font-size: .9rem; }
+table.prog .tag { margin: 0 .15rem .15rem 0; display: inline-block; }
+.funcion .marca { padding: .05em .4em; }
+@media print { .dia-prog { break-inside: auto; } table.prog tr { break-inside: avoid; } }

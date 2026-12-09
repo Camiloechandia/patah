@@ -20,13 +20,16 @@ Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 
 - **Inscripción en línea.** Cada retiro tiene dos enlaces (caminantes y servidores) que reemplazan los Google Forms. El coordinador los abre o cierra desde el retiro. Si la persona ya existe, el enlace solo llena lo que estaba vacío; lo demás queda para que el coordinador lo revise en la ficha.
 - **Pagos y cobros.** Se registra cada abono (retiro o prendas). El caminante pasa solo a "Pagó todo" cuando sus pagos cubren el valor. La pestaña de cobros muestra quién debe, cuánto, y a quién escribirle por WhatsApp (en retiro sorpresa, al acudiente).
-- **Mesas.** La app propone las mesas: caminantes por edad (la mesa 1 los mayores), hombres y mujeres mezclados, hermanos separados, y los servidores marcados como soportes repartidos. Luego se mueve a cualquiera con un selector y se imprime.
-- **Habitaciones.** Se cargan los cuartos de la casa ("202-221", ala, camas, para quién) o se copian de otro retiro. La propuesta nunca mezcla hombres con mujeres ni caminantes con servidores, y junta en el cuarto a quienes comparten mesa.
-- **Prendas.** Los servidores las piden al inscribirse; el coordinador ve los totales por prenda, color y talla para mandarlas a hacer.
+- **Mesas.** La app propone las mesas: caminantes por edad (la mesa 1 los mayores; la edad manda), nunca un solo hombre o una sola mujer en una mesa, hermanos separados, y los servidores marcados como soportes repartidos. Luego se mueve a cualquiera con un selector y se imprime.
+- **Habitaciones.** Se cargan los cuartos de la casa ("202-221", ala, camas, para quién) o se copian de otro retiro. La propuesta nunca mezcla hombres con mujeres ni caminantes con servidores, pone juntos a caminantes de edad parecida y evita, si se puede, que compartan cuarto quienes comparten mesa. Mover a alguien a mano muestra una alerta en vez de bloquear.
+- **Prendas.** Hay un enlace aparte para pedirlas (la persona se identifica con documento y fecha de nacimiento); el coordinador ve los totales por prenda, color y talla para mandarlas a hacer.
 
 Para probar el QR con celulares en tu casa, abre la app con la IP del computador (por ejemplo `http://192.168.1.20:3000`), no con `localhost`, y que el celular esté en el mismo WiFi.
 
-Próximas etapas: buses, palancas, autorizaciones y programa.
+- **Funciones.** Cada función del retiro (comedor, música, campanero…) con su líder y apoyos, por día o para todo el retiro. Se importa el Excel de equipos o se copia de otro retiro. Una tabla muestra la carga de cada servidor: quién no tiene tareas y quién está muy cargado.
+- **Minuto a minuto.** Programa por día con hora, actividad, descripción, material, lugar y responsables (servidores enlazados y texto libre), y una nota por día (ej. camiseta). Se importa el Excel de siempre (una hoja por día), se copia de otro retiro y se imprime.
+
+Próximas etapas: inventarios, buses, palancas, autorizaciones y escarapelas.
 
 ## Probarlo en tu computador
 

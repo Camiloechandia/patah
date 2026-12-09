@@ -356,14 +356,16 @@ async function vistaRetiro(id, tabInicial) {
         <button data-tab="cobros" class="${tab === 'cobros' ? 'on' : ''}">Pagos y cobros</button>
         <button data-tab="prendas" class="${tab === 'prendas' ? 'on' : ''}">Prendas</button>
         <button data-tab="mesas" class="${tab === 'mesas' ? 'on' : ''}">Mesas</button>
-        <button data-tab="habitaciones" class="${tab === 'habitaciones' ? 'on' : ''}">Habitaciones</button></div>
-      ${['cobros', 'prendas', 'mesas', 'habitaciones'].includes(tab) ? '<div id="panel"><p class="empty">Cargando…</p></div>' : `<div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
+        <button data-tab="habitaciones" class="${tab === 'habitaciones' ? 'on' : ''}">Habitaciones</button>
+        <button data-tab="funciones" class="${tab === 'funciones' ? 'on' : ''}">Funciones</button>
+        <button data-tab="programa" class="${tab === 'programa' ? 'on' : ''}">Minuto a minuto</button></div>
+      ${['cobros', 'prendas', 'mesas', 'habitaciones', 'funciones', 'programa'].includes(tab) ? '<div id="panel"><p class="empty">Cargando…</p></div>' : `<div class="toolbar"><input class="input" id="buscar" placeholder="Agregar persona: busca por nombre o documento…">
         <a class="btn btn-ghost btn-sm" href="#/persona/nueva">+ Persona nueva</a></div>
       <div id="resultados"></div>
       <div class="table-wrap"><table class="list"><thead><tr><th>Nombre</th><th>Edad</th><th>Sexo</th><th>Talla</th><th>Parroquia</th>${tab === 'caminante' ? '<th>Abonado</th>' : ''}<th>Estado</th></tr></thead>
         <tbody>${ordenar(tab === 'caminante' ? cam : ser).map(fila).join('') || '<tr><td colspan="7" class="empty">Nadie todavía. Comparte el enlace de inscripción, importa el Excel o agrega personas.</td></tr>'}</tbody></table></div>`}
     </section>
-    <section class="card"><h2>Próximos módulos</h2><div class="soon">Buses, palancas, autorizaciones, programa, equipos y escarapelas llegan en las etapas 4 y 5.</div></section>`);
+    <section class="card"><h2>Próximos módulos</h2><div class="soon">Buses, palancas, autorizaciones, inventarios y escarapelas llegan en las próximas etapas.</div></section>`);
   $('#editar').onclick = () => { $('#fe').hidden = !$('#fe').hidden; };
   $('#fe').onsubmit = async (e) => {
     e.preventDefault();
@@ -384,6 +386,8 @@ async function vistaRetiro(id, tabInicial) {
   if (tab === 'prendas') return panelPrendas(r, () => vistaRetiro(id, tab));
   if (tab === 'mesas') return panelMesas(r);
   if (tab === 'habitaciones') return panelHabitaciones(r);
+  if (tab === 'funciones') return panelFunciones(r);
+  if (tab === 'programa') return panelPrograma(r);
   $$('tr[data-persona]').forEach((tr) => { tr.onclick = () => go(`#/persona/${tr.dataset.persona}`); });
   $$('.estado').forEach((s) => { s.onchange = async () => {
     try { await api('PUT', `/api/participaciones/${s.dataset.id}`, { estado: s.value }); toast('Estado actualizado'); } catch (err) { toast(err.message, true); }
@@ -790,6 +794,233 @@ async function panelHabitaciones(r) {
 }
 
 // ---------- Importar ----------
+// ---------- Funciones y minuto a minuto ----------
+const DIAS_SEM = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const tituloDia = (d) => (d.fecha ? `${DIAS_SEM[new Date(`${d.fecha}T12:00:00`).getDay()]} ${fechaLarga(d.fecha).replace(/ de \d{4}$|\s\d{4}$/, '')}` : `Día ${d.dia}`);
+const sinTildes = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+// Busca un servidor por lo escrito en un campo con datalist.
+function servidorEscrito(texto, servidores) {
+  const v = sinTildes(texto);
+  if (!v) return null;
+  const nombre = (y) => sinTildes(`${y.nombres} ${y.apellidos}`);
+  const parecidos = servidores.filter((y) => nombre(y).includes(v) || sinTildes(y.apodo) === v);
+  return servidores.find((y) => nombre(y) === v) || (parecidos.length === 1 ? parecidos[0] : null);
+}
+const datalistServidores = (id, servidores) => `<datalist id="${id}">${servidores.map((x) => `<option value="${esc(`${x.nombres} ${x.apellidos}`)}">${x.apodo ? esc(x.apodo) : ''}</option>`).join('')}</datalist>`;
+
+// Importar un Excel y copiar de otro retiro: lo comparten funciones y minuto a minuto.
+function herramientasPrograma(r, d, que, recargar) {
+  const hay = que === 'funciones' ? d.funciones.length : d.items.length;
+  const fuentes = d.copiarDe.filter((x) => (que === 'funciones' ? x.funciones : x.actividades));
+  const url = que === 'funciones' ? `/api/retiros/${r.id}/funciones/importar` : `/api/retiros/${r.id}/programa/importar`;
+  const enlazar = () => {
+  $('#impProg').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    let reemplazar = false;
+    if (hay) reemplazar = confirm(`Ya hay ${que === 'funciones' ? 'funciones' : 'actividades'} en este retiro.\n\nAceptar: borrar lo que hay y dejar solo lo del Excel.\nCancelar: agregar lo del Excel a lo que ya hay.`);
+    try {
+      const o = await api('POST', `${url}${reemplazar ? '?reemplazar=1' : ''}`, await f.arrayBuffer(), { raw: true });
+      const sin = o.sinFicha?.length ? ` No encontré ficha de servidor para: ${o.sinFicha.join(', ')}.` : '';
+      toast(que === 'funciones' ? `Listo: ${o.creadas} funciones y ${o.asignados} asignaciones.${sin}` : `Listo: ${o.actividades} actividades en ${o.dias} días.${sin}`, !!sin);
+      recargar();
+    } catch (err) { toast(err.message, true); }
+  };
+  if ($('#copiarProg')) $('#copiarProg').onchange = async (e) => {
+    const desde = e.target.value;
+    if (!desde) return;
+    try { const o = await api('POST', `/api/retiros/${r.id}/programa/copiar`, { desde, que }); toast(`Copiadas ${o.copiadas}. Ahora asigna a las personas.`); recargar(); } catch (err) { toast(err.message, true); }
+  };
+  };
+  return { enlazar, html: `<label class="btn btn-ghost btn-sm">⬆️ Importar Excel<input type="file" id="impProg" accept=".xlsx" hidden></label>
+    ${fuentes.length ? `<select class="input" id="copiarProg" style="width:auto"><option value="">Copiar de otro retiro…</option>${fuentes.map((x) => `<option value="${x.id}">Retiro ${romano(x.numero)} · ${esc(x.parroquia)} (${que === 'funciones' ? x.funciones : x.actividades})</option>`).join('')}</select>` : ''}
+    <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button>` };
+}
+
+async function panelFunciones(r) {
+  const cargar = async () => {
+    const d = await api('GET', `/api/retiros/${r.id}/programa`);
+    const grupos = [{ dia: 0, titulo: 'Todo el retiro' }, ...d.dias.map((x) => ({ dia: x.dia, titulo: tituloDia(x) }))];
+    const tarjeta = (f) => `<div class="mesa card funcion" data-id="${f.id}">
+      <h3><span style="flex:1">${esc(f.nombre)}</span> <span class="hint">${f.personas.length}</span>
+        <button class="btn-link no-print renombrar" title="Cambiar nombre o día">✎</button><button class="btn-link no-print borrarF" title="Borrar función" style="margin-left:0">✕</button></h3>
+      ${f.notas ? `<p class="hint" style="margin:.1rem 0 .3rem">${esc(f.notas)}</p>` : ''}
+      <ul>${f.personas.map((p) => `<li data-pid="${p.id}"><button class="marca ${p.lider ? 'on' : ''} lider" title="${p.lider ? 'Líder' : 'Marcar como líder'}">★</button>
+        <span class="nm">${esc(p.nombre)}${p.nota ? ` <span class="hint">· ${esc(p.nota)}</span>` : ''}</span>
+        <button class="btn-link no-print nota" title="Nota (ej. mesa 1, lecturas)">✎</button><button class="btn-link no-print quitar" title="Quitar" style="margin-left:0">✕</button></li>`).join('') || '<li class="hint">Nadie todavía</li>'}</ul>
+      <input class="input addSoporte addPersona no-print" list="listaServF" placeholder="+ Añadir: escribe el nombre…" autocomplete="off"></div>`;
+    const media = d.carga.length ? d.carga.reduce((s, c) => s + c.funciones.length, 0) / d.carga.length : 0;
+    const carga = [...d.carga].sort((a, b) => (b.funciones.length + b.actividades) - (a.funciones.length + a.actividades));
+    const sinNada = carga.filter((c) => !c.funciones.length && !c.actividades);
+    const herr = herramientasPrograma(r, d, 'funciones', cargar);
+    const muchas = (c) => c.funciones.length >= Math.max(4, Math.ceil(media * 1.8));
+    $('#panel').innerHTML = `
+      <div class="toolbar no-print">
+        <input class="input" id="nuevaF" placeholder="Nueva función (ej. Comedor, Música, Campanero)" style="flex:1;min-width:12rem">
+        <select class="input" id="diaF" style="width:auto">${grupos.map((g) => `<option value="${g.dia}">${esc(g.titulo)}</option>`).join('')}</select>
+        <button class="btn btn-primary btn-sm" id="crearF">Agregar</button>
+        ${herr.html}</div>
+      <p class="hint no-print">Cada función tiene un líder (★) y sus apoyos. El Excel de equipos del XVI (DÍA, ACTIVIDAD, LÍDER, APOYOS) se importa tal cual; los nombres se buscan entre los servidores inscritos.</p>
+      ${sinNada.length ? `<p class="notice no-print">Sin ninguna tarea todavía (${sinNada.length}): ${sinNada.map((c) => esc(c.nombre)).join(', ')}</p>` : ''}
+      <h2 class="print-only">${esc(nombreRetiro(r))} · Funciones</h2>
+      ${grupos.map((g) => {
+        const fs = d.funciones.filter((f) => f.dia === g.dia);
+        return fs.length ? `<h3 class="ala">${esc(g.titulo)}</h3><div class="mesas">${fs.map(tarjeta).join('')}</div>` : '';
+      }).join('') || '<p class="empty">Aún no hay funciones. Crea la primera, importa el Excel de equipos o cópialas de un retiro anterior.</p>'}
+      <details class="card" ${d.funciones.length ? 'open' : ''}><summary><b>Carga de cada servidor</b> <span class="hint">(${d.carga.length} servidores)</span></summary>
+        <div class="table-wrap"><table class="list"><thead><tr><th>Servidor</th><th>Funciones</th><th>Líder de</th><th>Actividades del minuto a minuto</th></tr></thead><tbody>
+        ${carga.map((c) => `<tr><td><b>${esc(c.nombre)}</b>${!c.funciones.length && !c.actividades ? ' <span class="tag tag-orange">sin tareas</span>' : muchas(c) ? ' <span class="tag tag-red">muy cargado</span>' : ''}</td>
+          <td>${c.funciones.length} <span class="hint">${esc(c.funciones.join(', '))}</span></td><td>${c.lider || ''}</td><td>${c.actividades || ''}</td></tr>`).join('')}
+        </tbody></table></div></details>
+      ${datalistServidores('listaServF', d.servidores)}`;
+    const crear = async () => {
+      const nombre = $('#nuevaF').value.trim();
+      if (!nombre) return;
+      try { await api('POST', `/api/retiros/${r.id}/funciones`, { nombre, dia: $('#diaF').value }); diaFElegido = $('#diaF').value; await cargar(); $('#nuevaF').focus(); } catch (err) { toast(err.message, true); }
+    };
+    herr.enlazar();
+    if (diaFElegido !== null) $('#diaF').value = diaFElegido;
+    $('#crearF').onclick = crear;
+    $('#nuevaF').onkeydown = (e) => { if (e.key === 'Enter') crear(); };
+    $$('#panel .funcion').forEach((card) => {
+      const fid = card.dataset.id;
+      const f = d.funciones.find((x) => String(x.id) === fid);
+      card.querySelector('.renombrar').onclick = async () => {
+        const nombre = prompt('Nombre de la función', f.nombre);
+        if (nombre === null) return;
+        const opciones = grupos.map((g) => `${g.dia} = ${g.titulo}`).join('\n');
+        const dia = prompt(`¿Qué día? Escribe el número:\n${opciones}`, String(f.dia));
+        if (dia === null) return;
+        try { await api('PUT', `/api/funciones/${fid}`, { nombre, dia }); cargar(); } catch (err) { toast(err.message, true); }
+      };
+      card.querySelector('.borrarF').onclick = async () => {
+        if (!confirm(`¿Borrar la función "${f.nombre}"?`)) return;
+        try { await api('DELETE', `/api/funciones/${fid}`); cargar(); } catch (err) { toast(err.message, true); }
+      };
+      card.querySelectorAll('li[data-pid]').forEach((li) => {
+        const pid = Number(li.dataset.pid);
+        const p = f.personas.find((x) => x.id === pid);
+        li.querySelector('.lider').onclick = async () => { try { await api('POST', `/api/funciones/${fid}/personas`, { participacion_id: pid, lider: !p.lider }); cargar(); } catch (err) { toast(err.message, true); } };
+        li.querySelector('.nota').onclick = async () => {
+          const nota = prompt(`Nota para ${p.nombre} en ${f.nombre} (ej. mesa 1, lecturas)`, p.nota || '');
+          if (nota === null) return;
+          try { await api('POST', `/api/funciones/${fid}/personas`, { participacion_id: pid, nota }); cargar(); } catch (err) { toast(err.message, true); }
+        };
+        li.querySelector('.quitar').onclick = async () => { try { await api('DELETE', `/api/funciones/${fid}/personas/${pid}`); cargar(); } catch (err) { toast(err.message, true); } };
+      });
+      const inp = card.querySelector('.addPersona');
+      const elegir = async () => {
+        const x = servidorEscrito(inp.value, d.servidores);
+        if (!x) return;
+        try {
+          await api('POST', `/api/funciones/${fid}/personas`, { participacion_id: x.id, lider: !f.personas.length });
+          await cargar();
+          $(`#panel .funcion[data-id="${fid}"] .addPersona`)?.focus();
+        } catch (err) { toast(err.message, true); }
+      };
+      inp.addEventListener('change', elegir);
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); elegir(); } });
+    });
+  };
+  await cargar();
+}
+let diaFElegido = null;
+
+async function panelPrograma(r) {
+  let editando = null; // actividad abierta en el formulario
+  const cargar = async () => {
+    const d = await api('GET', `/api/retiros/${r.id}/programa`);
+    const resp = (it) => [...it.personas.map((p) => `<span class="tag">${esc(p.nombre)}</span>`), it.responsables ? esc(it.responsables) : ''].filter(Boolean).join(' ');
+    const herr = herramientasPrograma(r, d, 'programa', cargar);
+    const fila = (it) => `<tr data-id="${it.id}"><td><b>${esc(it.hora)}</b></td>
+      <td><b>${esc(it.actividad)}</b>${it.descripcion ? `<div class="hint pre">${esc(it.descripcion)}</div>` : ''}</td>
+      <td class="pre">${esc(it.material)}</td><td>${esc(it.lugar)}</td><td>${resp(it)}</td>
+      <td class="no-print" style="white-space:nowrap"><button class="btn-link editarA" title="Editar">✎</button><button class="btn-link borrarA" title="Borrar">✕</button></td></tr>`;
+    $('#panel').innerHTML = `
+      <div class="toolbar no-print">
+        <button class="btn btn-primary btn-sm" id="nuevaA">+ Actividad</button>
+        ${herr.html}</div>
+      <p class="hint no-print">El Excel del minuto a minuto (una hoja por día con HORA, ACTIVIDAD, MATERIAL, LUGAR, RESPONSABLE) se importa tal cual. Los responsables que son servidores inscritos quedan enlazados y cuentan en su carga de trabajo.</p>
+      <form id="formA" class="card no-print" hidden></form>
+      <h2 class="print-only">${esc(nombreRetiro(r))} · Minuto a minuto</h2>
+      ${d.dias.map((dd) => {
+        const its = d.items.filter((x) => x.dia === dd.dia);
+        return `<section class="dia-prog"><div class="row"><h3 class="ala" style="flex:1">${esc(tituloDia(dd))}</h3>
+          <input class="input notaDia no-print" data-dia="${dd.dia}" value="${esc(dd.nota)}" placeholder="Nota del día (ej. camiseta verde)" style="max-width:22rem"></div>
+          ${dd.nota ? `<p class="print-only"><b>${esc(dd.nota)}</b></p>` : ''}
+          <div class="table-wrap"><table class="list prog"><thead><tr><th style="width:4.5rem">Hora</th><th>Actividad</th><th>Material</th><th>Lugar</th><th>Responsables</th><th class="no-print"></th></tr></thead>
+          <tbody>${its.map(fila).join('') || '<tr><td colspan="6" class="empty">Sin actividades este día.</td></tr>'}</tbody></table></div></section>`;
+      }).join('')}
+      ${datalistServidores('listaServP', d.servidores)}`;
+
+    const abrir = (it) => {
+      editando = it;
+      const elegidos = new Map((it?.personas || []).map((p) => [p.id, p.nombre]));
+      const form = $('#formA');
+      const chips = () => [...elegidos].map(([id, n]) => `<span class="tag">${esc(n)} <button type="button" class="btn-link quitarP" data-id="${id}" style="margin:0">✕</button></span>`).join(' ');
+      form.innerHTML = `<h3 style="margin-top:0">${it ? 'Editar actividad' : 'Nueva actividad'}</h3>
+        <div class="form-grid">
+          <label class="field"><span>Día</span><select class="input" name="dia">${d.dias.map((x) => `<option value="${x.dia}" ${(it?.dia ?? diaPElegido) === x.dia ? 'selected' : ''}>${esc(tituloDia(x))}</option>`).join('')}</select></label>
+          <label class="field"><span>Hora</span><input class="input" name="hora" type="time" value="${esc(it?.hora || '')}"></label>
+          <label class="field" style="grid-column:span 2"><span>Actividad</span><input class="input" name="actividad" required value="${esc(it?.actividad || '')}"></label>
+          <label class="field"><span>Lugar</span><input class="input" name="lugar" value="${esc(it?.lugar || '')}"></label>
+          <label class="field"><span>Función relacionada</span><select class="input" name="funcion_id"><option value="">—</option>${d.funciones.map((f) => `<option value="${f.id}" ${it?.funcion_id === f.id ? 'selected' : ''}>${esc(f.nombre)}</option>`).join('')}</select></label>
+        </div>
+        <label class="field"><span>Descripción</span><textarea class="input" name="descripcion" rows="3">${esc(it?.descripcion || '')}</textarea></label>
+        <label class="field"><span>Material</span><textarea class="input" name="material" rows="2">${esc(it?.material || '')}</textarea></label>
+        <label class="field"><span>Responsables (servidores)</span><span id="chipsP">${chips()}</span>
+          <input class="input" id="addP" list="listaServP" placeholder="Escribe el nombre de un servidor…" autocomplete="off" style="margin-top:.3rem"></label>
+        <label class="field"><span>Otros responsables (texto libre: sacerdote, invitados, "sorpresa"…)</span><input class="input" name="responsables" value="${esc(it?.responsables || '')}"></label>
+        <div class="row"><button class="btn btn-primary">Guardar</button><button type="button" class="btn btn-ghost" id="cancelarA">Cancelar</button></div>`;
+      form.hidden = false;
+      form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const pintarChips = () => {
+        $('#chipsP').innerHTML = chips();
+        $$('#chipsP .quitarP').forEach((b) => { b.onclick = () => { elegidos.delete(Number(b.dataset.id)); pintarChips(); }; });
+      };
+      pintarChips();
+      const addP = () => {
+        const x = servidorEscrito($('#addP').value, d.servidores);
+        if (!x) return;
+        elegidos.set(x.id, `${x.nombres} ${x.apellidos}`);
+        $('#addP').value = '';
+        pintarChips();
+      };
+      $('#addP').addEventListener('change', addP);
+      $('#addP').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addP(); } });
+      $('#cancelarA').onclick = () => { form.hidden = true; editando = null; };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const datos = { ...formData(form), personas: [...elegidos.keys()] };
+        diaPElegido = Number(datos.dia);
+        try {
+          if (editando) await api('PUT', `/api/programa/${editando.id}`, datos);
+          else await api('POST', `/api/retiros/${r.id}/programa`, datos);
+          toast('Actividad guardada');
+          editando = null;
+          await cargar();
+          $(`#panel tr[data-id]`) && document.querySelector(`.notaDia[data-dia="${datos.dia}"]`)?.scrollIntoView({ block: 'start' });
+        } catch (err) { toast(err.message, true); }
+      };
+    };
+    herr.enlazar();
+    $('#nuevaA').onclick = () => abrir(null);
+    $$('#panel tr[data-id]').forEach((tr) => {
+      const it = d.items.find((x) => String(x.id) === tr.dataset.id);
+      tr.querySelector('.editarA').onclick = () => abrir(it);
+      tr.querySelector('.borrarA').onclick = async () => {
+        if (!confirm(`¿Borrar "${it.actividad}"?`)) return;
+        try { await api('DELETE', `/api/programa/${it.id}`); cargar(); } catch (err) { toast(err.message, true); }
+      };
+    });
+    $$('#panel .notaDia').forEach((inp) => { inp.onchange = async () => {
+      try { await api('PUT', `/api/retiros/${r.id}/programa-dias/${inp.dataset.dia}`, { nota: inp.value }); toast('Nota guardada'); } catch (err) { toast(err.message, true); }
+    }; });
+  };
+  await cargar();
+}
+let diaPElegido = 1;
+
 async function vistaImportar(id) {
   cargando();
   const r = await api('GET', `/api/retiros/${id}`);

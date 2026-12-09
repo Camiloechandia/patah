@@ -309,3 +309,59 @@ test('mesas y habitaciones: propuesta sin mezclar sexo ni rol, y ajustes a mano'
     assert.equal((await admin('PUT', '/api/personas-sexo', { lista: [{ id: sinSexo, sexo: 'F' }, { id: 99999, sexo: 'M' }] })).data.actualizadas, 1);
   } finally { server.close(); }
 });
+
+test('enlace de prendas, funciones y minuto a minuto', async () => {
+  const { server, cliente } = await arrancar();
+  try {
+    const admin = cliente();
+    const pub = cliente();
+    await admin('POST', '/api/configuracion-inicial', { nombre: 'Admin', email: 'a@x.co', password: '12345678' });
+    const pq = (await admin('GET', '/api/ciudades')).data.find((c) => c.nombre === 'Sincelejo').parroquias[0].id;
+    const rid = (await admin('POST', '/api/retiros', { parroquia_id: pq, numero: 17 })).data.id;
+    await admin('PUT', `/api/retiros/${rid}`, { fecha_inicio: '2027-05-07', fecha_fin: '2027-05-09' });
+    const nueva = async (nombres, apellidos, num_doc) => (await admin('POST', '/api/personas', { nombres, apellidos, num_doc, fecha_nac: '2000-01-02', parroquia_id: pq })).data.id;
+    const lina = (await admin('POST', `/api/retiros/${rid}/participantes`, { persona_id: await nueva('Lina María', 'Buelvas Díaz', '111'), rol: 'servidor' })).data.id;
+    const pablo = (await admin('POST', `/api/retiros/${rid}/participantes`, { persona_id: await nueva('Pablo Emilio', 'Osorio', '222'), rol: 'servidor' })).data.id;
+    const { codigo } = (await admin('GET', `/api/retiros/${rid}`)).data;
+
+    // Prendas: enlace cerrado por defecto; abierto, pide documento y fecha.
+    assert.equal((await pub('GET', `/api/publico/prendas/${codigo}`)).status, 410);
+    await admin('PUT', `/api/retiros/${rid}`, { pedidos_abiertos: true });
+    assert.ok((await pub('GET', `/api/publico/prendas/${codigo}`)).data.prendas.length);
+    assert.equal((await pub('POST', `/api/publico/prendas/${codigo}/consultar`, { num_doc: '999', fecha_nac: '2000-01-02' })).status, 404);
+    const ped = (await pub('POST', `/api/publico/prendas/${codigo}`, { num_doc: '111', fecha_nac: '2000-01-02', pedidos: [{ prenda: 'Camiseta', color: 'Azul', talla: 'm', cantidad: 2 }, { prenda: 'Inventada', cantidad: 1 }] })).data;
+    assert.equal(ped.total, 60000);
+    assert.equal(ped.pedidos.length, 1);
+
+    // Funciones: líder y apoyos; solo servidores del retiro.
+    const fid = (await admin('POST', `/api/retiros/${rid}/funciones`, { nombre: 'Comedor', dia: 0 })).data.id;
+    assert.equal((await admin('POST', `/api/funciones/${fid}/personas`, { participacion_id: lina, lider: true })).status, 200);
+    await admin('POST', `/api/funciones/${fid}/personas`, { participacion_id: pablo, nota: 'mesa 1' });
+    assert.equal((await admin('POST', `/api/funciones/${fid}/personas`, { participacion_id: 99999 })).status, 400);
+
+    // Minuto a minuto: horas normalizadas y orden por hora.
+    await admin('POST', `/api/retiros/${rid}/programa`, { dia: 1, hora: '7:30pm', actividad: 'Comida', personas: [lina] });
+    await admin('POST', `/api/retiros/${rid}/programa`, { dia: 1, hora: '17:00', actividad: 'Recepción', responsables: 'Padre Gabriel' });
+    await admin('PUT', `/api/retiros/${rid}/programa-dias/1`, { nota: 'Camiseta verde' });
+    let d = (await admin('GET', `/api/retiros/${rid}/programa`)).data;
+    assert.equal(d.dias.length, 3);
+    assert.equal(d.dias[0].nota, 'Camiseta verde');
+    assert.deepEqual(d.items.map((x) => `${x.hora} ${x.actividad}`), ['17:00 Recepción', '19:30 Comida']);
+    assert.equal(d.funciones[0].personas.find((p) => p.lider).id, lina);
+    const cargaLina = d.carga.find((c) => c.id === lina);
+    assert.deepEqual([cargaLina.funciones.length, cargaLina.lider, cargaLina.actividades], [1, 1, 1]);
+
+    // Copiar a otro retiro sin las personas.
+    const rid2 = (await admin('POST', '/api/retiros', { parroquia_id: pq, numero: 18 })).data.id;
+    assert.equal((await admin('POST', `/api/retiros/${rid2}/programa/copiar`, { desde: rid, que: 'funciones' })).data.copiadas, 1);
+    assert.equal((await admin('POST', `/api/retiros/${rid2}/programa/copiar`, { desde: rid, que: 'programa' })).data.copiadas, 2);
+    const d2 = (await admin('GET', `/api/retiros/${rid2}/programa`)).data;
+    assert.equal(d2.funciones[0].personas.length, 0);
+
+    // Quien se retira sale de sus funciones y actividades.
+    await admin('PUT', `/api/participaciones/${lina}`, { estado: 'retirado' });
+    d = (await admin('GET', `/api/retiros/${rid}/programa`)).data;
+    assert.equal(d.funciones[0].personas.length, 1);
+    assert.equal(d.items.find((x) => x.actividad === 'Comida').personas.length, 0);
+  } finally { server.close(); }
+});

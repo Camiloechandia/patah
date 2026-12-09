@@ -46,8 +46,9 @@ export function buscarNombres(texto, servidores) {
       const ape = clave(s.apellidos).split(' ').filter((x) => x.length > 2);
       const apodo = clave(s.apodo || '');
       if (apodo && apodo === clave(parte)) return { s, puntos: 10 };
-      if (!nom.length || !t.has(nom[0]) || !ape.some((a) => t.has(a))) return null;
-      return { s, puntos: nom.filter((x) => t.has(x)).length + ape.filter((x) => t.has(x)).length };
+      const esta = (x) => t.has(x) || (x.length >= 5 && [...t].some((y) => casiIgual(x, y)));
+      if (!nom.length || !esta(nom[0]) || !ape.some(esta)) return null;
+      return { s, puntos: nom.filter((x) => t.has(x)).length + ape.filter((x) => t.has(x)).length + 0.5 * (nom.filter(esta).length + ape.filter(esta).length) };
     }).filter(Boolean);
     if (!cands.length) { sobrantes.push(parte); continue; }
     // Si dos personas encajan con el mismo nombre (dos "María Pérez"), se queda la que más coincide; si empatan, no se adivina.
@@ -65,6 +66,14 @@ export function buscarNombres(texto, servidores) {
     if (!alguno) sobrantes.push(parte);
   }
   return { personas: [...encontrados.values()], sobrantes };
+}
+
+// Una letra de más, de menos o cambiada ("MELANYE" / "Melannye").
+function casiIgual(a, b) {
+  if (Math.abs(a.length - b.length) > 1 || b.length < 4) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  const r = (x, y) => x === y;
+  return r(a.slice(i + 1), b.slice(i + 1)) || r(a.slice(i + 1), b.slice(i)) || r(a.slice(i), b.slice(i + 1));
 }
 
 // Día del retiro (1, 2, 3…) para un nombre como "VIERNES"; 0 para "GENERAL".
@@ -236,7 +245,7 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
     const que = req.body?.que === 'funciones' ? 'funciones' : 'programa';
     const n = tx(db, () => {
       if (que === 'funciones') {
-        return Number(db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden, notas) SELECT ?, nombre, dia, orden, notas FROM funciones WHERE retiro_id = ?').run(r.id, desde.id).changes);
+        return Number(db.prepare("INSERT INTO funciones (retiro_id, nombre, dia, orden, notas) SELECT ?, nombre, dia, orden, CASE WHEN notas LIKE 'Sin ficha%' THEN NULL ELSE notas END FROM funciones WHERE retiro_id = ?").run(r.id, desde.id).changes);
       }
       db.prepare(`INSERT OR IGNORE INTO programa_dias (retiro_id, dia, nota) SELECT ?, dia, nota FROM programa_dias WHERE retiro_id = ?`).run(r.id, desde.id);
       return Number(db.prepare(`INSERT INTO programa (retiro_id, dia, hora, actividad, descripcion, material, lugar, responsables, orden)
