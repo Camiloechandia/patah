@@ -26,7 +26,7 @@ Diseño completo: documento "Diseño app PATAH: retiros y asistencia".
 
 Para probar el QR con celulares en tu casa, abre la app con la IP del computador (por ejemplo `http://192.168.1.20:3000`), no con `localhost`, y que el celular esté en el mismo WiFi.
 
-- **Funciones.** Cada función del retiro (comedor, música, campanero…) con su líder y apoyos, por día o para todo el retiro. Se importa el Excel de equipos o se copia de otro retiro. Una tabla muestra la carga de cada servidor: quién no tiene tareas y quién está muy cargado.
+- **Funciones.** Cada retiro arranca con las funciones de siempre (las del XVI: comedor, música, campanero, despertar…), por día o para todo el retiro; solo se asignan líder y apoyos. Se importa el Excel de FUNCIONES (matriz; la columna Mesa marca soportes) o el de EQUIPOS, y se suman a las que ya están. Una tabla muestra la carga de cada servidor: quién no tiene tareas y quién está muy cargado.
 - **Minuto a minuto.** Programa por día con hora, actividad, descripción, material, lugar y responsables (servidores enlazados y texto libre), y una nota por día (ej. camiseta). Se importa el Excel de siempre (una hoja por día), se copia de otro retiro y se imprime.
 
 Próximas etapas: inventarios, buses, palancas, autorizaciones y escarapelas.

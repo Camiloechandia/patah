@@ -822,7 +822,7 @@ function herramientasPrograma(r, d, que, recargar) {
     try {
       const o = await api('POST', `${url}${reemplazar ? '?reemplazar=1' : ''}`, await f.arrayBuffer(), { raw: true });
       const sin = o.sinFicha?.length ? ` No encontré ficha de servidor para: ${o.sinFicha.join(', ')}.` : '';
-      toast(que === 'funciones' ? `Listo: ${o.creadas} funciones y ${o.asignados} asignaciones.${sin}` : `Listo: ${o.actividades} actividades en ${o.dias} días.${sin}`, !!sin);
+      toast(que === 'funciones' ? `Listo: ${o.asignados} asignaciones${o.creadas ? ` y ${o.creadas} funciones nuevas` : ''}${o.soportes ? `. ${o.soportes} servidores quedaron como soportes de mesa` : ''}.${sin}` : `Listo: ${o.actividades} actividades en ${o.dias} días.${sin}`, !!sin);
       recargar();
     } catch (err) { toast(err.message, true); }
   };
@@ -860,13 +860,14 @@ async function panelFunciones(r) {
         <select class="input" id="diaF" style="width:auto">${grupos.map((g) => `<option value="${g.dia}">${esc(g.titulo)}</option>`).join('')}</select>
         <button class="btn btn-primary btn-sm" id="crearF">Agregar</button>
         ${herr.html}</div>
-      <p class="hint no-print">Cada función tiene un líder (★) y sus apoyos. El Excel de equipos del XVI (DÍA, ACTIVIDAD, LÍDER, APOYOS) se importa tal cual; los nombres se buscan entre los servidores inscritos.</p>
+      <p class="hint no-print">Cada retiro arranca con las funciones de siempre; solo falta asignar a los servidores (★ = líder). Puedes importar el Excel de FUNCIONES (una columna por función; la columna "Mesa" marca los soportes) o el de EQUIPOS (día, actividad, líder y apoyos): los nombres se buscan entre los servidores inscritos y se suman a las funciones que ya están.
+        <button class="btn-link" id="cargarBase" style="margin:0">Volver a cargar las que falten</button></p>
       ${sinNada.length ? `<p class="notice no-print">Sin ninguna tarea todavía (${sinNada.length}): ${sinNada.map((c) => esc(c.nombre)).join(', ')}</p>` : ''}
       <h2 class="print-only">${esc(nombreRetiro(r))} · Funciones</h2>
       ${grupos.map((g) => {
         const fs = d.funciones.filter((f) => f.dia === g.dia);
         return fs.length ? `<h3 class="ala">${esc(g.titulo)}</h3><div class="mesas">${fs.map(tarjeta).join('')}</div>` : '';
-      }).join('') || '<p class="empty">Aún no hay funciones. Crea la primera, importa el Excel de equipos o cópialas de un retiro anterior.</p>'}
+      }).join('') || '<p class="empty">Aún no hay funciones. Usa "Volver a cargar las que falten" para traer las de siempre.</p>'}
       <details class="card" ${d.funciones.length ? 'open' : ''}><summary><b>Carga de cada servidor</b> <span class="hint">(${d.carga.length} servidores)</span></summary>
         <div class="table-wrap"><table class="list"><thead><tr><th>Servidor</th><th>Funciones</th><th>Líder de</th><th>Actividades del minuto a minuto</th></tr></thead><tbody>
         ${carga.map((c) => `<tr><td><b>${esc(c.nombre)}</b>${!c.funciones.length && !c.actividades ? ' <span class="tag tag-orange">sin tareas</span>' : muchas(c) ? ' <span class="tag tag-red">muy cargado</span>' : ''}</td>
@@ -879,6 +880,9 @@ async function panelFunciones(r) {
       try { await api('POST', `/api/retiros/${r.id}/funciones`, { nombre, dia: $('#diaF').value }); diaFElegido = $('#diaF').value; await cargar(); $('#nuevaF').focus(); } catch (err) { toast(err.message, true); }
     };
     herr.enlazar();
+    $('#cargarBase').onclick = async () => {
+      try { const o = await api('POST', `/api/retiros/${r.id}/funciones/base`); toast(o.agregadas ? `Agregadas ${o.agregadas} funciones de siempre` : 'Ya están todas las funciones de siempre'); cargar(); } catch (err) { toast(err.message, true); }
+    };
     if (diaFElegido !== null) $('#diaF').value = diaFElegido;
     $('#crearF').onclick = crear;
     $('#nuevaF').onkeydown = (e) => { if (e.key === 'Enter') crear(); };

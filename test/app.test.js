@@ -337,8 +337,12 @@ test('enlace de prendas, funciones y minuto a minuto', async () => {
     assert.equal(ped.total, 60000);
     assert.equal(ped.pedidos.length, 1);
 
-    // Funciones: líder y apoyos; solo servidores del retiro.
-    const fid = (await admin('POST', `/api/retiros/${rid}/funciones`, { nombre: 'Comedor', dia: 0 })).data.id;
+    // Funciones: el retiro arranca con las de siempre; líder y apoyos; solo servidores del retiro.
+    let base = (await admin('GET', `/api/retiros/${rid}/programa`)).data.funciones;
+    assert.ok(base.length >= 35);
+    assert.equal(base.filter((f) => f.nombre === 'Despertar').map((f) => f.dia).join(), '2,3');
+    assert.equal((await admin('POST', `/api/retiros/${rid}/funciones/base`)).data.agregadas, 0, 'no duplica');
+    const fid = base.find((f) => f.nombre === 'Comedor').id;
     assert.equal((await admin('POST', `/api/funciones/${fid}/personas`, { participacion_id: lina, lider: true })).status, 200);
     await admin('POST', `/api/funciones/${fid}/personas`, { participacion_id: pablo, nota: 'mesa 1' });
     assert.equal((await admin('POST', `/api/funciones/${fid}/personas`, { participacion_id: 99999 })).status, 400);
@@ -351,21 +355,23 @@ test('enlace de prendas, funciones y minuto a minuto', async () => {
     assert.equal(d.dias.length, 3);
     assert.equal(d.dias[0].nota, 'Camiseta verde');
     assert.deepEqual(d.items.map((x) => `${x.hora} ${x.actividad}`), ['17:00 Recepción', '19:30 Comida']);
-    assert.equal(d.funciones[0].personas.find((p) => p.lider).id, lina);
+    assert.equal(d.funciones.find((f) => f.id === fid).personas.find((p) => p.lider).id, lina);
     const cargaLina = d.carga.find((c) => c.id === lina);
     assert.deepEqual([cargaLina.funciones.length, cargaLina.lider, cargaLina.actividades], [1, 1, 1]);
 
     // Copiar a otro retiro sin las personas.
     const rid2 = (await admin('POST', '/api/retiros', { parroquia_id: pq, numero: 18 })).data.id;
-    assert.equal((await admin('POST', `/api/retiros/${rid2}/programa/copiar`, { desde: rid, que: 'funciones' })).data.copiadas, 1);
+    assert.equal((await admin('POST', `/api/retiros/${rid2}/programa/copiar`, { desde: rid, que: 'funciones' })).data.copiadas, base.length);
+    assert.equal((await admin('POST', `/api/retiros/${rid2}/programa/copiar`, { desde: rid, que: 'funciones' })).data.copiadas, 0, 'copiar dos veces no duplica');
     assert.equal((await admin('POST', `/api/retiros/${rid2}/programa/copiar`, { desde: rid, que: 'programa' })).data.copiadas, 2);
     const d2 = (await admin('GET', `/api/retiros/${rid2}/programa`)).data;
-    assert.equal(d2.funciones[0].personas.length, 0);
+    assert.equal(d2.funciones.length, base.length);
+    assert.ok(d2.funciones.every((f) => !f.personas.length));
 
     // Quien se retira sale de sus funciones y actividades.
     await admin('PUT', `/api/participaciones/${lina}`, { estado: 'retirado' });
     d = (await admin('GET', `/api/retiros/${rid}/programa`)).data;
-    assert.equal(d.funciones[0].personas.length, 1);
+    assert.equal(d.funciones.find((f) => f.id === fid).personas.length, 1);
     assert.equal(d.items.find((x) => x.actividad === 'Comida').personas.length, 0);
   } finally { server.close(); }
 });

@@ -268,6 +268,7 @@ function migrar(db) {
   const rcols = new Set(db.prepare('PRAGMA table_info(retiros)').all().map((c) => c.name));
   if (!rcols.has('codigo')) db.exec("ALTER TABLE retiros ADD COLUMN codigo TEXT NOT NULL DEFAULT ''");
   if (!rcols.has('inscripciones')) db.exec("ALTER TABLE retiros ADD COLUMN inscripciones INTEGER NOT NULL DEFAULT 0");
+  if (!rcols.has('funciones_base')) db.exec("ALTER TABLE retiros ADD COLUMN funciones_base INTEGER NOT NULL DEFAULT 0");
   if (!rcols.has('pedidos_abiertos')) db.exec("ALTER TABLE retiros ADD COLUMN pedidos_abiertos INTEGER NOT NULL DEFAULT 0");
   // Asistencia con entrada y salida: las reuniones viejas (de antes del cambio) cuentan con una sola marca.
   const ucols = new Set(db.prepare('PRAGMA table_info(reuniones)').all().map((c) => c.name));
