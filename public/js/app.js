@@ -584,16 +584,19 @@ async function panelMesas(r) {
     const N = d.numMesas;
     const opciones = (x) => `<select class="mover" data-id="${x.id}"><option value="">Sin mesa</option>${Array.from({ length: N }, (_, i) => `<option value="${i + 1}" ${x.mesa === i + 1 ? 'selected' : ''}>Mesa ${i + 1}</option>`).join('')}</select>`;
     const fila = (x) => `<li>${sexoTag(x)} <span class="nm">${nombreCorto(x)}</span><span class="hint">${x.edad ?? ''}</span>${x.rol === 'caminante' && x.estado !== 'confirmado' ? ' <span class="tag tag-red" title="Aún no ha pagado todo">debe</span>' : ''}${opciones(x)}</li>`;
+    const exper = (x) => `<span class="hint" title="Retiros servidos · veces soporte de mesa">${x.servicios || 0}R·${x.mesas || 0}M</span>`;
+    const filaSop = (x) => `<li><button class="marca ${x.soporte_principal ? 'on' : ''} principal no-print" data-id="${x.id}" title="${x.soporte_principal ? 'Soporte 1 de la mesa' : 'Hacer soporte 1'}">1</button>${x.soporte_principal ? '<b class="print-only">1.</b>' : ''}
+      ${sexoTag(x)} <span class="nm">${nombreCorto(x)}</span>${exper(x)}${opciones(x)}</li>`;
     const mesas = Array.from({ length: N }, (_, i) => {
       const n = i + 1;
       const c = cam.filter((x) => x.mesa === n).sort((a, b) => (b.edad ?? 0) - (a.edad ?? 0));
-      const s = visibles.filter((x) => x.rol === 'servidor' && x.mesa === n);
+      const s = visibles.filter((x) => x.rol === 'servidor' && x.mesa === n).sort((a, b) => b.soporte_principal - a.soporte_principal);
       const edades = c.map((x) => x.edad).filter((e) => e !== null);
       const hH = c.filter((x) => x.sexo === 'M').length; const hF = c.filter((x) => x.sexo === 'F').length;
       const solo = hH === 1 ? 'un solo hombre' : hF === 1 ? 'una sola mujer' : '';
       return `<div class="mesa card"><h3>Mesa ${n} <span class="hint">${c.length} caminantes${edades.length ? ` · ${Math.min(...edades)}–${Math.max(...edades)} años` : ''} · ${c.filter((x) => x.sexo === 'F').length}M ${c.filter((x) => x.sexo === 'M').length}H</span></h3>
         ${solo ? `<p class="no-print"><span class="tag tag-red">Ojo: ${solo}</span></p>` : ''}
-        <p class="sub">Soportes${s.length < d.soportesPorMesa ? ` <span class="tag tag-orange">faltan ${d.soportesPorMesa - s.length}</span>` : ''}</p><ul>${s.map(fila).join('')}</ul>
+        <p class="sub">Soportes${s.length < d.soportesPorMesa ? ` <span class="tag tag-orange">faltan ${d.soportesPorMesa - s.length}</span>` : ''}</p><ul>${s.map(filaSop).join('')}</ul>
         <input class="input addSoporte no-print" data-mesa="${n}" list="listaServidores" placeholder="+ Añadir soporte: escribe el nombre…" autocomplete="off">
         <p class="sub">Caminantes</p><ul>${c.map(fila).join('') || '<li class="hint">—</li>'}</ul></div>`;
     }).join('');
@@ -608,7 +611,7 @@ async function panelMesas(r) {
         <button class="btn btn-ghost btn-sm" id="completar" title="Deja quietos a quienes ya tienen mesa">Ubicar solo a los que faltan</button>
         <button class="btn btn-ghost btn-sm" data-imprimir="1">Imprimir</button></div>
       <label class="check no-print"><input type="checkbox" id="inclInscritos" ${incluirInscritosLog ? 'checked' : ''}> Incluir caminantes que aún no han pagado todo</label>
-      <p class="hint no-print">La propuesta reparte a los caminantes por edad (la mesa 1 los mayores). Manda la edad, pero ninguna mesa queda con un solo hombre o una sola mujer (mejor ninguno que uno solo), y los hermanos quedan separados. Después mueve a quien quieras con el selector.</p>
+      <p class="hint no-print">El soporte 1 de cada mesa (botón "1") lo propone la app: quien más retiros ha servido y más veces ha sido soporte de mesa (R = retiros servidos, M = veces de mesa). La propuesta reparte a los caminantes por edad (la mesa 1 los mayores). Manda la edad, pero ninguna mesa queda con un solo hombre o una sola mujer (mejor ninguno que uno solo), y los hermanos quedan separados. Después mueve a quien quieras con el selector.</p>
       <details class="card no-print"><summary><b>Soportes: ${sop.length} de ${servidores.length} servidores</b> <span class="hint">(se necesitan ${N * d.soportesPorMesa})</span></summary>
         <p class="hint">Marca qué servidores acompañan una mesa. Los demás quedan para logística, cocina, etc.</p>
         <input class="input" id="filtroSop" placeholder="Escribe un nombre para buscar…" style="margin-bottom:.6rem" autocomplete="off">
@@ -661,6 +664,9 @@ async function panelMesas(r) {
       inp.addEventListener('change', elegir);
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); elegir(); } });
     });
+    $$('#panel .principal').forEach((b) => { b.onclick = async () => {
+      try { await api('PUT', `/api/participaciones/${b.dataset.id}/logistica`, { soporte_principal: !b.classList.contains('on') }); cargar(); } catch (err) { toast(err.message, true); }
+    }; });
     $$('#panel .esSoporte').forEach((c) => { c.onchange = async () => {
       try { await api('PUT', `/api/participaciones/${c.dataset.id}/logistica`, { soporte: c.checked }); } catch (err) { toast(err.message, true); }
     }; });
@@ -842,11 +848,11 @@ async function panelFunciones(r) {
     const d = await api('GET', `/api/retiros/${r.id}/programa`);
     const grupos = [{ dia: 0, titulo: 'Todo el retiro' }, ...d.dias.map((x) => ({ dia: x.dia, titulo: tituloDia(x) }))];
     const tarjeta = (f) => `<div class="mesa card funcion" data-id="${f.id}">
-      <h3><span style="flex:1">${esc(f.nombre)}</span> <span class="hint">${f.personas.length}</span>
+      <h3><span style="flex:1">${esc(f.nombre)}</span> <span class="${f.cupo && f.personas.length < f.cupo ? 'tag tag-orange' : 'hint'}" title="Asignados / cupo">${f.personas.length}/${f.cupo || '–'}</span>
         <button class="btn-link no-print renombrar" title="Cambiar nombre o día">✎</button><button class="btn-link no-print borrarF" title="Borrar función" style="margin-left:0">✕</button></h3>
       ${f.notas ? `<p class="hint" style="margin:.1rem 0 .3rem">${esc(f.notas)}</p>` : ''}
       <ul>${f.personas.map((p) => `<li data-pid="${p.id}"><button class="marca ${p.lider ? 'on' : ''} lider" title="${p.lider ? 'Líder' : 'Marcar como líder'}">★</button>
-        <span class="nm">${esc(p.nombre)}${p.nota ? ` <span class="hint">· ${esc(p.nota)}</span>` : ''}</span>
+        <span class="nm">${esc(p.nombre)}${p.exp ? ` <span class="hint" title="Veces que ya ha hecho esta función">×${p.exp}</span>` : ''}${p.nota ? ` <span class="hint">· ${esc(p.nota)}</span>` : ''}</span>
         <button class="btn-link no-print nota" title="Nota (ej. mesa 1, lecturas)">✎</button><button class="btn-link no-print quitar" title="Quitar" style="margin-left:0">✕</button></li>`).join('') || '<li class="hint">Nadie todavía</li>'}</ul>
       <input class="input addSoporte addPersona no-print" list="listaServF" placeholder="+ Añadir: escribe el nombre…" autocomplete="off"></div>`;
     const media = d.carga.length ? d.carga.reduce((s, c) => s + c.funciones.length, 0) / d.carga.length : 0;
@@ -860,6 +866,10 @@ async function panelFunciones(r) {
         <select class="input" id="diaF" style="width:auto">${grupos.map((g) => `<option value="${g.dia}">${esc(g.titulo)}</option>`).join('')}</select>
         <button class="btn btn-primary btn-sm" id="crearF">Agregar</button>
         ${herr.html}</div>
+      <div class="toolbar no-print">
+        <button class="btn btn-green btn-sm" id="autoF">✨ Completar automáticamente</button>
+        <button class="btn btn-ghost btn-sm" id="rehacerF">Rehacer todo</button>
+        <span class="hint">Llena los cupos que faltan sin mover lo que ya está. Líder: quien más ha liderado y hecho esa función y más retiros ha servido. Apoyos: carga pareja, con preferencia por quien ya tiene experiencia.</span></div>
       <p class="hint no-print">Cada retiro arranca con las funciones de siempre; solo falta asignar a los servidores (★ = líder). Puedes importar el Excel de FUNCIONES (una columna por función; la columna "Mesa" marca los soportes) o el de EQUIPOS (día, actividad, líder y apoyos): los nombres se buscan entre los servidores inscritos y se suman a las funciones que ya están.
         <button class="btn-link" id="cargarBase" style="margin:0">Volver a cargar las que falten</button></p>
       ${sinNada.length ? `<p class="notice no-print">Sin ninguna tarea todavía (${sinNada.length}): ${sinNada.map((c) => esc(c.nombre)).join(', ')}</p>` : ''}
@@ -869,10 +879,15 @@ async function panelFunciones(r) {
         return fs.length ? `<h3 class="ala">${esc(g.titulo)}</h3><div class="mesas">${fs.map(tarjeta).join('')}</div>` : '';
       }).join('') || '<p class="empty">Aún no hay funciones. Usa "Volver a cargar las que falten" para traer las de siempre.</p>'}
       <details class="card" ${d.funciones.length ? 'open' : ''}><summary><b>Carga de cada servidor</b> <span class="hint">(${d.carga.length} servidores)</span></summary>
-        <div class="table-wrap"><table class="list"><thead><tr><th>Servidor</th><th>Funciones</th><th>Líder de</th><th>Actividades del minuto a minuto</th></tr></thead><tbody>
+        <div class="table-wrap"><table class="list"><thead><tr><th>Servidor</th><th>Retiros servidos</th><th>Funciones</th><th>Líder de</th><th>Actividades del minuto a minuto</th></tr></thead><tbody>
         ${carga.map((c) => `<tr><td><b>${esc(c.nombre)}</b>${!c.funciones.length && !c.actividades ? ' <span class="tag tag-orange">sin tareas</span>' : muchas(c) ? ' <span class="tag tag-red">muy cargado</span>' : ''}</td>
-          <td>${c.funciones.length} <span class="hint">${esc(c.funciones.join(', '))}</span></td><td>${c.lider || ''}</td><td>${c.actividades || ''}</td></tr>`).join('')}
+          <td>${c.servicios}${c.mesas ? ` <span class="hint">· ${c.mesas} de mesa</span>` : ''}</td>
+          <td>${c.funciones.length}${c.soporte ? ' <span class="tag">+ mesa</span>' : ''} <span class="hint">${esc(c.funciones.join(', '))}</span></td><td>${c.lider || ''}</td><td>${c.actividades || ''}</td></tr>`).join('')}
         </tbody></table></div></details>
+      <details class="card no-print" id="histCard"><summary><b>Historial de los servidores</b> <span class="hint">(retiros servidos, veces de mesa y funciones que ya han hecho)</span></summary>
+        <p class="hint">Lo de los retiros que están en la app se cuenta solo. Para lo de antes, importa el Excel de FUNCIONES (o EQUIPOS) de cada retiro anterior, un archivo por retiro, o escribe los números a mano.</p>
+        <label class="btn btn-ghost btn-sm">⬆️ Importar Excel de un retiro anterior<input type="file" id="impHist" accept=".xlsx" hidden></label>
+        <div id="histTabla"><p class="empty">Cargando…</p></div></details>
       ${datalistServidores('listaServF', d.servidores)}`;
     const crear = async () => {
       const nombre = $('#nuevaF').value.trim();
@@ -880,6 +895,38 @@ async function panelFunciones(r) {
       try { await api('POST', `/api/retiros/${r.id}/funciones`, { nombre, dia: $('#diaF').value }); diaFElegido = $('#diaF').value; await cargar(); $('#nuevaF').focus(); } catch (err) { toast(err.message, true); }
     };
     herr.enlazar();
+    const auto = (rehacer) => async () => {
+      if (rehacer && !confirm('Esto borra todas las asignaciones de funciones (también las hechas a mano) y las vuelve a proponer. ¿Seguir?')) return;
+      try {
+        const o = await api('POST', `/api/retiros/${r.id}/funciones/auto`, { rehacer });
+        toast(`Listo: ${o.asignados} asignaciones y ${o.lideres} líderes nuevos${o.faltan ? `. Faltan ${o.faltan} lugares: no alcanzan los servidores sin pasar de ${o.maxCarga} funciones por persona` : ''}.`);
+        cargar();
+      } catch (err) { toast(err.message, true); }
+    };
+    $('#autoF').onclick = auto(false);
+    $('#rehacerF').onclick = auto(true);
+    const pintarHist = async () => {
+      const lista = await api('GET', `/api/retiros/${r.id}/historial`);
+      $('#histTabla').innerHTML = `<div class="table-wrap"><table class="list"><thead><tr><th>Servidor</th><th title="Total, contando la app y lo de antes">Retiros servidos</th><th>Antes de la app</th><th>Veces de mesa</th><th>Antes de la app</th><th>Funciones que ha hecho</th></tr></thead><tbody>
+        ${lista.map((x) => `<tr data-persona="${x.persona_id}"><td><b>${esc(x.nombre)}</b></td>
+          <td>${x.servicios}</td><td><input class="input hprev" data-k="servicios_previos" type="number" min="0" max="99" value="${x.serviciosPrevios}" style="width:4.5rem"></td>
+          <td>${x.mesas}${x.principal ? ` <span class="hint">(${x.principal} como soporte 1)</span>` : ''}</td><td><input class="input hprev" data-k="mesas_previas" type="number" min="0" max="99" value="${x.mesasPrevias}" style="width:4.5rem"></td>
+          <td class="hint">${x.funciones.map((f) => `${esc(f.nombre)}${f.veces > 1 ? ` ×${f.veces}` : ''}${f.lider ? ' ★' : ''}`).join(', ') || '—'}</td></tr>`).join('')}</tbody></table></div>`;
+      $$('#histTabla .hprev').forEach((inp) => { inp.onchange = async () => {
+        try { await api('PUT', `/api/retiros/${r.id}/historial/${inp.closest('tr').dataset.persona}`, { [inp.dataset.k]: inp.value }); toast('Historial guardado'); pintarHist(); } catch (err) { toast(err.message, true); }
+      }; });
+    };
+    $('#histCard').addEventListener('toggle', (e) => { if (e.target.open) pintarHist(); });
+    $('#impHist').onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const o = await api('POST', `/api/retiros/${r.id}/historial/importar?nombre=${encodeURIComponent(f.name)}`, await f.arrayBuffer(), { raw: true });
+        toast(`Historial: ${o.personas} servidores con un retiro más${o.mesas ? `, ${o.mesas} con mesa` : ''}.${o.sinFicha.length ? ` Sin ficha en este retiro: ${o.sinFicha.length}` : ''}`);
+        $('#histCard').open = true; pintarHist();
+      } catch (err) { toast(err.message, true); }
+      e.target.value = '';
+    };
     $('#cargarBase').onclick = async () => {
       try { const o = await api('POST', `/api/retiros/${r.id}/funciones/base`); toast(o.agregadas ? `Agregadas ${o.agregadas} funciones de siempre` : 'Ya están todas las funciones de siempre'); cargar(); } catch (err) { toast(err.message, true); }
     };
@@ -895,7 +942,9 @@ async function panelFunciones(r) {
         const opciones = grupos.map((g) => `${g.dia} = ${g.titulo}`).join('\n');
         const dia = prompt(`¿Qué día? Escribe el número:\n${opciones}`, String(f.dia));
         if (dia === null) return;
-        try { await api('PUT', `/api/funciones/${fid}`, { nombre, dia }); cargar(); } catch (err) { toast(err.message, true); }
+        const cupo = prompt('¿Cuántas personas necesita? (cupo para completar automáticamente)', String(f.cupo || ''));
+        if (cupo === null) return;
+        try { await api('PUT', `/api/funciones/${fid}`, { nombre, dia, cupo }); cargar(); } catch (err) { toast(err.message, true); }
       };
       card.querySelector('.borrarF').onclick = async () => {
         if (!confirm(`¿Borrar la función "${f.nombre}"?`)) return;

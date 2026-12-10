@@ -1,6 +1,7 @@
 // Logística del retiro: mesas y habitaciones. La app propone y el coordinador ajusta a mano.
 import { limpiar, clave, edadEn, sexoPorNombre } from './normalizar.js';
 import { tx } from './db.js';
+import { historial, puntajeMesa } from './historial.js';
 
 const ROLES_HAB = ['', 'caminante', 'servidor'];
 
@@ -8,7 +9,7 @@ const ROLES_HAB = ['', 'caminante', 'servidor'];
 // Con incluirInscritos también entran los caminantes que aún deben. Quien ya tiene mesa o cuarto siempre aparece.
 function personasLogistica(db, retiro) {
   const ref = retiro.fecha_inicio ? new Date(`${retiro.fecha_inicio}T00:00:00Z`) : new Date();
-  const filas = db.prepare(`SELECT pa.id, pa.persona_id, pa.rol, pa.estado, pa.mesa, pa.soporte, pa.habitacion_id, pa.sorpresa,
+  const filas = db.prepare(`SELECT pa.id, pa.persona_id, pa.rol, pa.estado, pa.mesa, pa.soporte, pa.soporte_principal, pa.habitacion_id, pa.sorpresa,
       p.nombres, p.apellidos, p.apodo, p.sexo, p.fecha_nac, p.alergias, p.medicamentos
     FROM participaciones pa JOIN personas p ON p.id = pa.persona_id
     WHERE pa.retiro_id = ? AND pa.estado <> 'retirado' ORDER BY p.nombres, p.apellidos`).all(retiro.id);
@@ -134,8 +135,25 @@ export function proponerMesas(db, retiro, { rehacer = false, incluirInscritos = 
   }
   optimizarMesas(cam, mesaDe, N, (f) => !fijos.has(f.id));
 
-  // Soportes.
-  if (rehacer) for (const f of sop) mesaDe.delete(f.id);
+  // Soportes. Primero el soporte 1 de cada mesa: quien más retiros ha servido y más veces ha sido soporte de mesa.
+  if (rehacer) for (const f of sop) { mesaDe.delete(f.id); f.soporte_principal = 0; }
+  const hist = historial(db, retiro, sop.map((f) => f.persona_id));
+  const pts = (f) => puntajeMesa(hist.de(f.persona_id));
+  const principal = new Map();
+  for (const f of sop) {
+    if (!f.soporte_principal) continue;
+    if (mesaDe.has(f.id) && !principal.has(mesaDe.get(f.id))) principal.set(mesaDe.get(f.id), f.id); else f.soporte_principal = 0;
+  }
+  for (let i = 1; i <= N; i++) {
+    if (principal.has(i)) continue;
+    const enMesa = sop.filter((f) => mesaDe.get(f.id) === i);
+    const libre = sop.filter((f) => !mesaDe.has(f.id)).sort((a, b) => pts(b) - pts(a))[0];
+    const elegido = [...enMesa, libre].filter(Boolean).sort((a, b) => pts(b) - pts(a) || (enMesa.includes(b) - enMesa.includes(a)))[0];
+    if (!elegido) continue;
+    mesaDe.set(elegido.id, i);
+    elegido.soporte_principal = 1;
+    principal.set(i, elegido.id);
+  }
   const libresS = sop.filter((f) => !mesaDe.has(f.id)).sort((a, b) => (a.sexo || 'Z').localeCompare(b.sexo || 'Z') || porEdad(a, b));
   for (const f of libresS) {
     const m = porMesa(sop);
@@ -148,9 +166,11 @@ export function proponerMesas(db, retiro, { rehacer = false, incluirInscritos = 
   }
 
   const upd = db.prepare('UPDATE participaciones SET mesa = ? WHERE id = ?');
+  const updP = db.prepare('UPDATE participaciones SET soporte_principal = ? WHERE id = ?');
   tx(db, () => {
-    if (rehacer) db.prepare("UPDATE participaciones SET mesa = NULL WHERE retiro_id = ? AND (rol = 'caminante' OR soporte = 1)").run(retiro.id);
+    if (rehacer) db.prepare("UPDATE participaciones SET mesa = NULL, soporte_principal = 0 WHERE retiro_id = ? AND (rol = 'caminante' OR soporte = 1)").run(retiro.id);
     for (const [id, mesa] of mesaDe) upd.run(mesa, id);
+    for (const f of sop) updP.run(f.soporte_principal ? 1 : 0, f.id);
   });
   return { caminantes: cam.length, soportes: sop.length, sinSexo: cam.filter((f) => !f.sexo).length };
 }
@@ -243,7 +263,10 @@ export function rutasLogistica(app, { db, ok, httpError, log, retiroVisible, fil
     // Retiros de la misma ciudad con habitaciones, para copiarlas (la casa de retiro suele repetirse).
     const otros = db.prepare(`SELECT r.id, r.numero, r.lugar, pq.nombre AS parroquia, (SELECT COUNT(*) FROM habitaciones h WHERE h.retiro_id = r.id) AS n
       FROM retiros r JOIN parroquias pq ON pq.id = r.parroquia_id WHERE r.ciudad_id = ? AND r.id <> ? ORDER BY r.numero DESC`).all(r.ciudad_id, r.id).filter((x) => x.n > 0);
-    res.json({ numMesas: r.config.numMesas || 10, soportesPorMesa: r.config.soportesPorMesa ?? 3, personas: personasLogistica(db, r), habitaciones, copiarDe: otros });
+    const personas = personasLogistica(db, r);
+    const hist = historial(db, r, personas.filter((x) => x.rol === 'servidor').map((x) => x.persona_id));
+    for (const x of personas) if (x.rol === 'servidor') { const e = hist.de(x.persona_id); x.servicios = e.servicios; x.mesas = e.mesas; }
+    res.json({ numMesas: r.config.numMesas || 10, soportesPorMesa: r.config.soportesPorMesa ?? 3, personas, habitaciones, copiarDe: otros });
   }));
 
   app.put('/api/retiros/:id/mesas', ok((req, res) => {
@@ -270,7 +293,7 @@ export function rutasLogistica(app, { db, ok, httpError, log, retiroVisible, fil
     if (!pa) throw httpError(404, 'Inscripción no encontrada');
     const r = retiroVisible(req, pa.retiro_id);
     const b = req.body || {};
-    let { mesa, soporte, habitacion_id: hab } = pa;
+    let { mesa, soporte, habitacion_id: hab, soporte_principal: principal } = pa;
     if (b.mesa !== undefined) {
       mesa = b.mesa === null || b.mesa === '' ? null : Math.round(Number(b.mesa));
       if (mesa !== null && !(mesa >= 1 && mesa <= (r.config.numMesas || 10))) throw httpError(400, 'Esa mesa no existe');
@@ -286,7 +309,13 @@ export function rutasLogistica(app, { db, ok, httpError, log, retiroVisible, fil
         if (!h) throw httpError(400, 'Esa habitación no es de este retiro');
       }
     }
-    db.prepare('UPDATE participaciones SET mesa = ?, soporte = ?, habitacion_id = ? WHERE id = ?').run(mesa, soporte, hab, pa.id);
+    if (b.soporte_principal !== undefined) principal = b.soporte_principal ? 1 : 0;
+    if (!soporte || !mesa || mesa !== pa.mesa && b.soporte_principal === undefined) principal = 0;
+    tx(db, () => {
+      // Un solo soporte 1 por mesa.
+      if (principal) db.prepare('UPDATE participaciones SET soporte_principal = 0 WHERE retiro_id = ? AND mesa = ? AND id <> ?').run(r.id, mesa, pa.id);
+      db.prepare('UPDATE participaciones SET mesa = ?, soporte = ?, habitacion_id = ?, soporte_principal = ? WHERE id = ?').run(mesa, soporte, hab, principal, pa.id);
+    });
     res.json({ ok: true });
   }));
 

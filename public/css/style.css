@@ -213,3 +213,5 @@ table.prog td { vertical-align: top; font-size: .9rem; }
 table.prog .tag { margin: 0 .15rem .15rem 0; display: inline-block; }
 .funcion .marca { padding: .05em .4em; }
 @media print { .dia-prog { break-inside: auto; } table.prog tr { break-inside: avoid; } }
+.marca.principal:not(.on) { opacity: .35; }
+.marca.principal:not(.on):hover { opacity: 1; }

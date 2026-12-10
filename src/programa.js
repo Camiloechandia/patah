@@ -2,7 +2,9 @@
 import express from 'express';
 import readXlsxFile, { readSheetNames } from 'read-excel-file/node';
 import { limpiar, clave } from './normalizar.js';
+import { createHash } from 'node:crypto';
 import { tx } from './db.js';
+import { historial, experienciaEn } from './historial.js';
 
 const DIAS_SEMANA = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
 const MAX_DIAS = 7;
@@ -93,24 +95,25 @@ function diaDesdeNombre(nombre, retiro, vistos) {
 
 // ---------- Funciones de siempre ----------
 // Las mismas en cada retiro (tomadas de FUNCIONES y EQUIPOS del XVI). dia 0 = todo el retiro, 1 = primer día, etc.
+// cupo = cuántas personas tuvo en el XVI (64 servidores); la asignación automática lo ajusta a los servidores que haya.
 // Cada retiro arranca con esta lista; el coordinador puede agregar, quitar o renombrar.
 export const FUNCIONES_BASE = [
-  { nombre: 'Música', dia: 0 }, { nombre: 'Compras', dia: 0 }, { nombre: 'Campanero', dia: 0, alias: ['campana', 'campanera'] },
-  { nombre: 'Snacks', dia: 0 }, { nombre: 'Kleenex y agua', dia: 0, alias: ['kleenx', 'kleenex', 'kleenex agua', 'kleenex-agua'] },
-  { nombre: 'Santísimo', dia: 0 }, { nombre: 'Comedor', dia: 0 }, { nombre: 'Médico', dia: 0, alias: ['medica', 'salud'] },
-  { nombre: 'Aseo y limpieza', dia: 0, alias: ['limpieza', 'aseo'] }, { nombre: 'Buses', dia: 0 },
-  { nombre: 'Arreglo de la casa', dia: 0, alias: ['casa retiro', 'arreglo casa', 'casa de retiro'] },
-  { nombre: 'Lecturas', dia: 0 }, { nombre: 'Tiempo', dia: 0, alias: ['control del tiempo'] },
-  { nombre: 'Recepción y registro', dia: 1, alias: ['registro', 'recepcion'] }, { nombre: 'Palanquitas', dia: 1 },
-  { nombre: 'Rostro de Jesús', dia: 1, alias: ['rostro jesus'] }, { nombre: 'Espejos', dia: 1 }, { nombre: 'Fogata', dia: 1 },
-  { nombre: 'Despertar', dia: 2 }, { nombre: 'Foto', dia: 2, alias: ['fotos'] }, { nombre: 'Obra de teatro', dia: 2, alias: ['obra teatro', 'teatro'] },
-  { nombre: 'Ponchados', dia: 2 }, { nombre: 'Lavatorio', dia: 2 }, { nombre: 'Sexualidad', dia: 2 }, { nombre: 'Encierro', dia: 2 },
-  { nombre: 'Papás', dia: 2, alias: ['papas'] }, { nombre: 'Camino de honor', dia: 2, alias: ['camino'] },
-  { nombre: 'Oración del baúl', dia: 2, alias: ['baul', 'oracion de baul'] }, { nombre: 'Confesiones', dia: 2 },
-  { nombre: 'Luz en el cielo', dia: 2, alias: ['luz en cielo'] }, { nombre: 'Rumba', dia: 2 }, { nombre: 'Hora santa', dia: 2 },
-  { nombre: 'Carta a Jesús', dia: 2, alias: ['carta jesus'] }, { nombre: 'Sobres', dia: 2, alias: ['sobre'] },
-  { nombre: 'Despertar', dia: 3 }, { nombre: 'Camisetas', dia: 3 }, { nombre: 'Palancas', dia: 3 }, { nombre: 'Manillas', dia: 3, alias: ['manilla'] },
-  { nombre: 'Cadena de deseos', dia: 3 },
+  { nombre: 'Música', dia: 0, cupo: 2 }, { nombre: 'Compras', dia: 0, cupo: 2 }, { nombre: 'Campanero', dia: 0, cupo: 2, alias: ['campana', 'campanera'] },
+  { nombre: 'Snacks', dia: 0, cupo: 3 }, { nombre: 'Kleenex y agua', dia: 0, cupo: 2, alias: ['kleenx', 'kleenex', 'kleenex agua', 'kleenex-agua'] },
+  { nombre: 'Santísimo', dia: 0, cupo: 5 }, { nombre: 'Comedor', dia: 0, cupo: 15 }, { nombre: 'Médico', dia: 0, cupo: 2, alias: ['medica', 'salud'] },
+  { nombre: 'Aseo y limpieza', dia: 0, cupo: 10, alias: ['limpieza', 'aseo'] }, { nombre: 'Buses', dia: 0, cupo: 12 },
+  { nombre: 'Arreglo de la casa', dia: 0, cupo: 9, alias: ['casa retiro', 'arreglo casa', 'casa de retiro'] },
+  { nombre: 'Lecturas', dia: 0, cupo: 2 }, { nombre: 'Tiempo', dia: 0, cupo: 1, alias: ['control del tiempo'] },
+  { nombre: 'Recepción y registro', dia: 1, cupo: 7, alias: ['registro', 'recepcion'] }, { nombre: 'Palanquitas', dia: 1, cupo: 6 },
+  { nombre: 'Rostro de Jesús', dia: 1, cupo: 11, alias: ['rostro jesus'] }, { nombre: 'Espejos', dia: 1, cupo: 19 }, { nombre: 'Fogata', dia: 1, cupo: 8 },
+  { nombre: 'Despertar', dia: 2, cupo: 5 }, { nombre: 'Foto', dia: 2, cupo: 3, alias: ['fotos'] }, { nombre: 'Obra de teatro', dia: 2, cupo: 3, alias: ['obra teatro', 'teatro'] },
+  { nombre: 'Ponchados', dia: 2, cupo: 6 }, { nombre: 'Lavatorio', dia: 2, cupo: 9 }, { nombre: 'Sexualidad', dia: 2, cupo: 5 }, { nombre: 'Encierro', dia: 2, cupo: 5 },
+  { nombre: 'Papás', dia: 2, cupo: 7, alias: ['papas'] }, { nombre: 'Camino de honor', dia: 2, cupo: 4, alias: ['camino'] },
+  { nombre: 'Oración del baúl', dia: 2, cupo: 4, alias: ['baul', 'oracion de baul'] }, { nombre: 'Confesiones', dia: 2, cupo: 2 },
+  { nombre: 'Luz en el cielo', dia: 2, cupo: 5, alias: ['luz en cielo'] }, { nombre: 'Rumba', dia: 2, cupo: 3 }, { nombre: 'Hora santa', dia: 2, cupo: 2 },
+  { nombre: 'Carta a Jesús', dia: 2, cupo: 9, alias: ['carta jesus'] }, { nombre: 'Sobres', dia: 2, cupo: 6, alias: ['sobre'] },
+  { nombre: 'Despertar', dia: 3, cupo: 4 }, { nombre: 'Camisetas', dia: 3, cupo: 5 }, { nombre: 'Palancas', dia: 3, cupo: 4 }, { nombre: 'Manillas', dia: 3, cupo: 5, alias: ['manilla'] },
+  { nombre: 'Cadena de deseos', dia: 3, cupo: 5 },
 ];
 const ALIAS_FUNCION = new Map(FUNCIONES_BASE.flatMap((b) => [clave(b.nombre), ...(b.alias || []).map(clave)].map((a) => [a, clave(b.nombre)])));
 // Nombre comparable: "KLEENEX-AGUA", "Kleenx" y "Kleenex y agua" son la misma función.
@@ -121,15 +124,105 @@ export function cargarFuncionesBase(db, retiroId) {
   const ya = db.prepare('SELECT nombre, dia FROM funciones WHERE retiro_id = ?').all(retiroId);
   const tiene = (b) => ya.some((f) => claveFuncion(f.nombre) === claveFuncion(b.nombre) && (f.dia === b.dia || FUNCIONES_BASE.filter((x) => claveFuncion(x.nombre) === claveFuncion(b.nombre)).length === 1));
   let orden = db.prepare('SELECT COALESCE(MAX(orden), 0) AS o FROM funciones WHERE retiro_id = ?').get(retiroId).o;
-  const ins = db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden) VALUES (?, ?, ?, ?)');
+  const ins = db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden, cupo) VALUES (?, ?, ?, ?, ?)');
   let n = 0;
-  for (const b of FUNCIONES_BASE) if (!tiene(b)) { ins.run(retiroId, b.nombre, b.dia, ++orden); n++; }
+  for (const b of FUNCIONES_BASE) if (!tiene(b)) { ins.run(retiroId, b.nombre, b.dia, ++orden, b.cupo || 0); n++; }
   db.prepare('UPDATE retiros SET funciones_base = 1 WHERE id = ?').run(retiroId);
   return n;
 }
 
+// ---------- Asignación automática de funciones ----------
+// Completa cada función hasta su cupo sin tocar lo que ya está asignado.
+// Líder: quien más ha liderado y hecho esa función, y más retiros ha servido. Apoyos: se reparte la carga parejo,
+// prefiriendo a quien ya tiene experiencia en esa función y evitando cargar a alguien con varias cosas el mismo día.
+export function asignarFunciones(db, r, { rehacer = false } = {}) {
+  const S = db.prepare(`SELECT pa.id, pa.persona_id, pa.soporte, pa.mesa FROM participaciones pa
+    WHERE pa.retiro_id = ? AND pa.rol = 'servidor' AND pa.estado <> 'retirado'`).all(r.id);
+  if (!S.length) return { asignados: 0, lideres: 0, faltan: 0, sinServidores: true };
+  const h = historial(db, r, S.map((s) => s.persona_id));
+  return tx(db, () => {
+    if (!r.funciones_base) cargarFuncionesBase(db, r.id);
+    if (rehacer) db.prepare('DELETE FROM funcion_personas WHERE funcion_id IN (SELECT id FROM funciones WHERE retiro_id = ?)').run(r.id);
+    const fun = db.prepare('SELECT * FROM funciones WHERE retiro_id = ? ORDER BY dia, orden').all(r.id);
+    const ids = new Set(S.map((s) => s.id));
+    const miembros = new Map(fun.map((f) => [f.id, new Map()]));
+    for (const x of db.prepare('SELECT fp.* FROM funcion_personas fp JOIN funciones f ON f.id = fp.funcion_id WHERE f.retiro_id = ?').all(r.id)) {
+      if (ids.has(x.participacion_id)) miembros.get(x.funcion_id).set(x.participacion_id, x.lider);
+    }
+    const cupoDe = (f) => f.cupo || FUNCIONES_BASE.find((b) => claveFuncion(b.nombre) === claveFuncion(f.nombre))?.cupo || 2;
+    const carga = new Map(S.map((s) => [s.id, s.soporte && s.mesa ? 1 : 0]));
+    const lidera = new Map(S.map((s) => [s.id, 0]));
+    const porDia = new Map(S.map((s) => [s.id, new Map()]));
+    for (const f of fun) for (const [pid, lider] of miembros.get(f.id)) {
+      carga.set(pid, carga.get(pid) + 1);
+      if (lider) lidera.set(pid, lidera.get(pid) + 1);
+      if (f.dia) porDia.get(pid).set(f.dia, (porDia.get(pid).get(f.dia) || 0) + 1);
+    }
+    const totalCupo = fun.reduce((a, f) => a + cupoDe(f), 0) + S.filter((s) => s.soporte).length;
+    const maxCarga = Math.max(2, Math.ceil(totalCupo / S.length));
+    const hist = new Map(S.map((s) => [s.id, h.de(s.persona_id)]));
+    const desempate = (pid, fid) => ((pid * 31 + fid * 17) % 97) / 1000;
+    const ins = db.prepare('INSERT INTO funcion_personas (funcion_id, participacion_id, lider, nota) VALUES (?, ?, ?, \'\') ON CONFLICT(funcion_id, participacion_id) DO UPDATE SET lider = excluded.lider');
+    const poner = (f, pid, lider) => {
+      const ya = miembros.get(f.id).has(pid);
+      ins.run(f.id, pid, lider ? 1 : 0);
+      miembros.get(f.id).set(pid, lider ? 1 : 0);
+      if (lider) lidera.set(pid, lidera.get(pid) + 1);
+      if (!ya) {
+        carga.set(pid, carga.get(pid) + 1);
+        if (f.dia) porDia.get(pid).set(f.dia, (porDia.get(pid).get(f.dia) || 0) + 1);
+      }
+    };
+    let asignados = 0; let lideres = 0;
+    // 1. Líderes, empezando por las funciones más grandes.
+    for (const f of [...fun].sort((a, b) => cupoDe(b) - cupoDe(a))) {
+      const m = miembros.get(f.id);
+      if ([...m.values()].some(Boolean) || cupoDe(f) < 1) continue;
+      let mejor = null;
+      for (const s of S) {
+        const dentro = m.has(s.id);
+        if (!dentro && carga.get(s.id) >= maxCarga) continue;
+        const e = hist.get(s.id);
+        const x = experienciaEn(e, f.nombre);
+        const p = 4 * Math.min(x.lider, 3) + 2 * Math.min(x.veces, 3) + 1.5 * Math.min(e.servicios, 6)
+          - 4 * lidera.get(s.id) - 1.5 * (carga.get(s.id) - (dentro ? 1 : 0)) + (dentro ? 1 : 0) + desempate(s.id, f.id);
+        if (!mejor || p > mejor.p) mejor = { s, p };
+      }
+      if (!mejor) continue;
+      if (!m.has(mejor.s.id)) asignados++;
+      poner(f, mejor.s.id, true);
+      lideres++;
+    }
+    // 2. Apoyos: siempre a la función a la que proporcionalmente más le falta.
+    const llenas = new Set();
+    for (;;) {
+      let f = null; let falta = 0;
+      for (const x of fun) {
+        if (llenas.has(x.id)) continue;
+        const c = cupoDe(x);
+        const fr = (c - miembros.get(x.id).size) / c;
+        if (fr > falta) { falta = fr; f = x; }
+      }
+      if (!f) break;
+      let mejor = null;
+      for (const s of S) {
+        if (miembros.get(f.id).has(s.id) || carga.get(s.id) >= maxCarga) continue;
+        const e = hist.get(s.id);
+        const x = experienciaEn(e, f.nombre);
+        const p = -3 * carga.get(s.id) + 1.2 * Math.min(x.veces, 3) - 1 * (f.dia ? porDia.get(s.id).get(f.dia) || 0 : 0) + 0.2 * Math.min(e.servicios, 6) + desempate(s.id, f.id);
+        if (!mejor || p > mejor.p) mejor = { s, p };
+      }
+      if (!mejor) { llenas.add(f.id); continue; }
+      poner(f, mejor.s.id, false);
+      asignados++;
+    }
+    const faltan = fun.reduce((a, x) => a + Math.max(0, cupoDe(x) - miembros.get(x.id).size), 0);
+    return { asignados, lideres, faltan, maxCarga };
+  });
+}
+
 export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
-  const servidoresDe = (r) => db.prepare(`SELECT pa.id, p.nombres, p.apellidos, p.apodo, p.sexo FROM participaciones pa JOIN personas p ON p.id = pa.persona_id
+  const servidoresDe = (r) => db.prepare(`SELECT pa.id, pa.persona_id, pa.soporte, pa.mesa, p.nombres, p.apellidos, p.apodo, p.sexo FROM participaciones pa JOIN personas p ON p.id = pa.persona_id
     WHERE pa.retiro_id = ? AND pa.rol = 'servidor' AND pa.estado <> 'retirado' ORDER BY p.nombres, p.apellidos`).all(r.id);
   const funcionVisible = (req, id) => {
     const f = db.prepare('SELECT * FROM funciones WHERE id = ?').get(Number(id));
@@ -159,7 +252,13 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
     const nombre = new Map(servidores.map((s) => [s.id, `${s.nombres} ${s.apellidos}`]));
     const funciones = db.prepare('SELECT * FROM funciones WHERE retiro_id = ? ORDER BY dia, orden, id').all(r.id);
     const fp = db.prepare(`SELECT x.* FROM funcion_personas x JOIN funciones f ON f.id = x.funcion_id WHERE f.retiro_id = ? ORDER BY x.lider DESC, x.rowid`).all(r.id);
-    for (const f of funciones) f.personas = fp.filter((x) => x.funcion_id === f.id && nombre.has(x.participacion_id)).map((x) => ({ id: x.participacion_id, nombre: nombre.get(x.participacion_id), lider: x.lider, nota: x.nota }));
+    const hist = historial(db, r, servidores.map((s) => s.persona_id));
+    const histDe = new Map(servidores.map((s) => [s.id, hist.de(s.persona_id)]));
+    for (const f of funciones) {
+      f.cupo = f.cupo || FUNCIONES_BASE.find((b) => claveFuncion(b.nombre) === claveFuncion(f.nombre))?.cupo || 0;
+      f.personas = fp.filter((x) => x.funcion_id === f.id && nombre.has(x.participacion_id))
+        .map((x) => ({ id: x.participacion_id, nombre: nombre.get(x.participacion_id), lider: x.lider, nota: x.nota, exp: experienciaEn(histDe.get(x.participacion_id), f.nombre).veces }));
+    }
     const items = db.prepare('SELECT * FROM programa WHERE retiro_id = ?').all(r.id).sort((a, b) => a.dia - b.dia || claveHora(a.hora) - claveHora(b.hora) || a.orden - b.orden);
     const pp = db.prepare('SELECT x.* FROM programa_personas x JOIN programa p ON p.id = x.programa_id WHERE p.retiro_id = ?').all(r.id);
     for (const it of items) it.personas = pp.filter((x) => x.programa_id === it.id && nombre.has(x.participacion_id)).map((x) => ({ id: x.participacion_id, nombre: nombre.get(x.participacion_id) }));
@@ -173,7 +272,9 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
     const carga = servidores.map((s) => {
       const fs = funciones.filter((f) => f.personas.some((x) => x.id === s.id));
       const acts = items.filter((it) => it.personas.some((x) => x.id === s.id));
-      return { id: s.id, nombre: `${s.nombres} ${s.apellidos}`, funciones: fs.map((f) => f.nombre), lider: fs.filter((f) => f.personas.some((x) => x.id === s.id && x.lider)).length, actividades: acts.length };
+      const e = histDe.get(s.id);
+      return { id: s.id, nombre: `${s.nombres} ${s.apellidos}`, funciones: fs.map((f) => f.nombre), lider: fs.filter((f) => f.personas.some((x) => x.id === s.id && x.lider)).length, actividades: acts.length,
+        soporte: !!(s.soporte && s.mesa), servicios: e.servicios, mesas: e.mesas };
     });
     const copiarDe = db.prepare(`SELECT r.id, r.numero, pq.nombre AS parroquia,
         (SELECT COUNT(*) FROM funciones f WHERE f.retiro_id = r.id) AS funciones, (SELECT COUNT(*) FROM programa p WHERE p.retiro_id = r.id) AS actividades
@@ -188,7 +289,8 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
     const nombre = limpiar(req.body?.nombre, 80);
     if (!nombre) throw httpError(400, 'Escribe el nombre de la función');
     const orden = db.prepare('SELECT COALESCE(MAX(orden), 0) + 1 AS o FROM funciones WHERE retiro_id = ?').get(r.id).o;
-    const id = Number(db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden) VALUES (?, ?, ?, ?)').run(r.id, nombre, leerDia(req.body?.dia), orden).lastInsertRowid);
+    const cupo = Math.max(0, Math.min(60, Math.round(Number(req.body?.cupo) || 0))) || FUNCIONES_BASE.find((b) => claveFuncion(b.nombre) === claveFuncion(nombre))?.cupo || 2;
+    const id = Number(db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden, cupo) VALUES (?, ?, ?, ?, ?)').run(r.id, nombre, leerDia(req.body?.dia), orden, cupo).lastInsertRowid);
     res.json({ id });
   }));
 
@@ -200,10 +302,11 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
   app.put('/api/funciones/:id', ok((req, res) => {
     const { f } = funcionVisible(req, req.params.id);
     const b = req.body || {};
-    db.prepare('UPDATE funciones SET nombre = ?, dia = ?, notas = ? WHERE id = ?').run(
+    db.prepare('UPDATE funciones SET nombre = ?, dia = ?, notas = ?, cupo = ? WHERE id = ?').run(
       b.nombre !== undefined ? limpiar(b.nombre, 80) || f.nombre : f.nombre,
       b.dia !== undefined ? leerDia(b.dia) : f.dia,
-      b.notas !== undefined ? limpiar(b.notas, 500) : f.notas, f.id);
+      b.notas !== undefined ? limpiar(b.notas, 500) : f.notas,
+      b.cupo !== undefined ? Math.max(0, Math.min(60, Math.round(Number(b.cupo) || 0))) : f.cupo, f.id);
     res.json({ ok: true });
   }));
 
@@ -347,7 +450,7 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
         if (!f) {
           const base = FUNCIONES_BASE.find((b) => claveFuncion(b.nombre) === k);
           const d = dia ?? base?.dia ?? 0;
-          f = { id: Number(db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden, notas) VALUES (?, ?, ?, ?, ?)').run(r.id, base?.nombre || limpiar(nombre, 80), d, ++orden, '').lastInsertRowid), nombre, dia: d };
+          f = { id: Number(db.prepare('INSERT INTO funciones (retiro_id, nombre, dia, orden, notas, cupo) VALUES (?, ?, ?, ?, ?, ?)').run(r.id, base?.nombre || limpiar(nombre, 80), d, ++orden, '', base?.cupo || 0).lastInsertRowid), nombre, dia: d };
           existentes.push(f);
           creadas++;
         }
@@ -432,6 +535,121 @@ export function rutasPrograma(app, { db, ok, httpError, log, retiroVisible }) {
     if (!formato) throw httpError(400, 'No reconocí el archivo. Sube el Excel de FUNCIONES (una columna por función) o el de EQUIPOS (DÍA, ACTIVIDAD, LÍDER, APOYOS).');
     log(req, 'importar funciones', 'retiro', r.id, { formato, creadas, asignados, soportes });
     res.json({ formato, creadas, asignados, soportes, sinFicha: [...sinFicha] });
+  }));
+
+  // ---------- Asignación automática e historial ----------
+  app.post('/api/retiros/:id/funciones/auto', ok((req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    const out = asignarFunciones(db, r, { rehacer: !!req.body?.rehacer });
+    if (out.sinServidores) throw httpError(400, 'Este retiro aún no tiene servidores inscritos');
+    log(req, 'asignar funciones', 'retiro', r.id, out);
+    res.json(out);
+  }));
+
+  // Historial de los servidores del retiro: lo de la app más lo anotado de antes.
+  app.get('/api/retiros/:id/historial', ok((req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    const S = db.prepare(`SELECT pa.id, pa.persona_id, p.nombres, p.apellidos FROM participaciones pa JOIN personas p ON p.id = pa.persona_id
+      WHERE pa.retiro_id = ? AND pa.rol = 'servidor' AND pa.estado <> 'retirado' ORDER BY p.nombres, p.apellidos`).all(r.id);
+    const h = historial(db, r, S.map((s) => s.persona_id));
+    const nombreBase = new Map(FUNCIONES_BASE.map((b) => [claveFuncion(b.nombre), b.nombre]));
+    res.json(S.map((s) => {
+      const e = h.de(s.persona_id);
+      return { id: s.id, persona_id: s.persona_id, nombre: `${s.nombres} ${s.apellidos}`, servicios: e.servicios, mesas: e.mesas, principal: e.principal,
+        serviciosPrevios: e.serviciosPrevios, mesasPrevias: e.mesasPrevias,
+        funciones: [...e.funciones].map(([k, v]) => ({ nombre: nombreBase.get(k) || k, ...v })).sort((a, b) => b.veces - a.veces) };
+    }));
+  }));
+
+  app.put('/api/retiros/:id/historial/:personaId', ok((req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    const pid = Number(req.params.personaId);
+    if (!db.prepare('SELECT 1 FROM participaciones WHERE retiro_id = ? AND persona_id = ?').get(r.id, pid)) throw httpError(404, 'Esa persona no está en este retiro');
+    const n = (v) => Math.max(0, Math.min(99, Math.round(Number(v) || 0)));
+    const b = req.body || {};
+    if (b.servicios_previos !== undefined) db.prepare('UPDATE personas SET servicios_previos = ? WHERE id = ?').run(n(b.servicios_previos), pid);
+    if (b.mesas_previas !== undefined) db.prepare('UPDATE personas SET mesas_previas = ? WHERE id = ?').run(n(b.mesas_previas), pid);
+    if (Array.isArray(b.funciones)) {
+      tx(db, () => {
+        db.prepare('DELETE FROM experiencia_previa WHERE persona_id = ?').run(pid);
+        const ins = db.prepare('INSERT INTO experiencia_previa (persona_id, funcion, veces, lider) VALUES (?, ?, ?, ?) ON CONFLICT(persona_id, funcion) DO UPDATE SET veces = veces + excluded.veces, lider = lider + excluded.lider');
+        for (const x of b.funciones.slice(0, 60)) {
+          const k = claveFuncion(limpiar(x.nombre, 80));
+          if (k && n(x.veces)) ins.run(pid, k, n(x.veces), Math.min(n(x.lider), n(x.veces)));
+        }
+      });
+    }
+    res.json({ ok: true });
+  }));
+
+  // Importar el Excel de FUNCIONES o EQUIPOS de un retiro de antes de la app como historial:
+  // a cada servidor de este retiro que aparezca le suma un retiro servido, la mesa y las funciones que hizo.
+  app.post('/api/retiros/:id/historial/importar', express.raw({ type: () => true, limit: '10mb' }), ok(async (req, res) => {
+    const r = retiroVisible(req, Number(req.params.id));
+    if (!req.body?.length) throw httpError(400, 'Sube el Excel de funciones de un retiro anterior (.xlsx)');
+    const huella = createHash('sha1').update(req.body).digest('hex');
+    if (db.prepare('SELECT 1 FROM historial_importes WHERE huella = ?').get(huella)) throw httpError(409, 'Ese archivo ya se importó como historial');
+    const libro = await leerLibro(req.body);
+    const servidores = servidoresDe(r);
+    const personaDe = new Map(db.prepare("SELECT id, persona_id FROM participaciones WHERE retiro_id = ? AND rol = 'servidor'").all(r.id).map((x) => [x.id, x.persona_id]));
+    const sirvio = new Set(); const mesa = new Set(); const exp = new Map(); const sinFicha = new Set();
+    const anotar = (pid, funcion, lider) => {
+      const k = `${pid}|${claveFuncion(funcion)}`;
+      const v = exp.get(k) || { pid, funcion: claveFuncion(funcion), lider: 0 };
+      if (lider) v.lider = 1;
+      exp.set(k, v);
+      sirvio.add(pid);
+    };
+    let formato = '';
+    for (const hoja of libro) {
+      const h = hoja.filas.findIndex((f) => f.some((c) => clave(texto(c)) === 'actividad') && f.some((c) => ['lider', 'lideres'].includes(clave(texto(c)))));
+      if (h >= 0) {
+        formato = formato || 'equipos';
+        const col = columnas(hoja.filas[h], { actividad: ['actividad', 'funcion'], lider: ['lider', 'lideres'], apoyos: ['apoyos', 'apoyo'] });
+        let actual = '';
+        for (const fila of hoja.filas.slice(h + 1)) {
+          actual = texto(fila[col.actividad]) || actual;
+          if (!actual) continue;
+          for (const [k, lider] of [['lider', 1], ['apoyos', 0]]) {
+            const { personas, sobrantes } = buscarNombres(col[k] >= 0 ? texto(fila[col[k]]) : '', servidores);
+            for (const p of personas) anotar(personaDe.get(p.id), actual, lider);
+            for (const s of sobrantes) sinFicha.add(s);
+          }
+        }
+        continue;
+      }
+      const hm = hoja.filas.findIndex((f) => clave(texto(f[0])).startsWith('nombre') && f.filter((c) => FUNCIONES_BASE.some((b) => claveFuncion(b.nombre) === claveFuncion(texto(c)))).length >= 3);
+      if (hm < 0) continue;
+      formato = formato || 'matriz';
+      const cab = hoja.filas[hm];
+      for (const fila of hoja.filas.slice(hm + 1)) {
+        const nombre = texto(fila[0]);
+        if (!nombre || clave(nombre) === 'total') continue;
+        const { personas } = buscarNombres(nombre, servidores);
+        if (personas.length !== 1) { sinFicha.add(nombre); continue; }
+        const pid = personaDe.get(personas[0].id);
+        sirvio.add(pid);
+        cab.forEach((c, i) => {
+          const k = clave(texto(c));
+          const v = fila[i];
+          if (!i || !k || k === 'total' || k === 'tiempo' || !(v === 1 || v === true || ['1', 'x', 'si'].includes(clave(texto(v))))) return;
+          if (['mesa', 'mesas', 'soporte'].includes(k)) mesa.add(pid); else anotar(pid, texto(c), 0);
+        });
+      }
+    }
+    if (!formato) throw httpError(400, 'No reconocí el archivo. Sube el Excel de FUNCIONES (una columna por función) o el de EQUIPOS (ACTIVIDAD, LÍDER, APOYOS).');
+    tx(db, () => {
+      const s = db.prepare('UPDATE personas SET servicios_previos = servicios_previos + 1 WHERE id = ?');
+      const m = db.prepare('UPDATE personas SET mesas_previas = mesas_previas + 1 WHERE id = ?');
+      // Se sube un solo archivo por retiro (FUNCIONES o EQUIPOS): cada archivo cuenta como un retiro servido.
+      const e = db.prepare('INSERT INTO experiencia_previa (persona_id, funcion, veces, lider) VALUES (?, ?, 1, ?) ON CONFLICT(persona_id, funcion) DO UPDATE SET veces = veces + 1, lider = lider + excluded.lider');
+      for (const pid of sirvio) s.run(pid);
+      for (const pid of mesa) m.run(pid);
+      for (const v of exp.values()) e.run(v.pid, v.funcion, v.lider);
+      db.prepare('INSERT INTO historial_importes (huella, nombre, usuario_id) VALUES (?, ?, ?)').run(huella, limpiar(req.query.nombre, 120), req.user?.id ?? null);
+    });
+    log(req, 'importar historial', 'retiro', r.id, { formato, personas: sirvio.size });
+    res.json({ formato, personas: sirvio.size, mesas: mesa.size, funciones: exp.size, sinFicha: [...sinFicha] });
   }));
 
   // MINUTO A MINUTO: una hoja por día con HORA | ACTIVIDAD | MATERIAL | LUGAR | RESPONSABLE.

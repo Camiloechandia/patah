@@ -368,10 +368,32 @@ test('enlace de prendas, funciones y minuto a minuto', async () => {
     assert.equal(d2.funciones.length, base.length);
     assert.ok(d2.funciones.every((f) => !f.personas.length));
 
+    // Historial y asignación automática: el líder sale de la experiencia; nadie queda sin función.
+    for (let i = 0; i < 6; i++) await admin('POST', `/api/retiros/${rid}/participantes`, { persona_id: await nueva(`Serv${i}`, `Apellido${i} Otro`, `50${i}`), rol: 'servidor' });
+    const pabloPersona = (await admin('GET', `/api/retiros/${rid}/historial`)).data.find((x) => x.id === pablo).persona_id;
+    assert.equal((await admin('PUT', `/api/retiros/${rid}/historial/${pabloPersona}`, { servicios_previos: 3, mesas_previas: 2, funciones: [{ nombre: 'Kleenx', veces: 2, lider: 2 }] })).status, 200);
+    const hp = (await admin('GET', `/api/retiros/${rid}/historial`)).data.find((x) => x.id === pablo);
+    assert.deepEqual([hp.servicios, hp.mesas, hp.funciones[0].nombre, hp.funciones[0].lider], [3, 2, 'Kleenex y agua', 2]);
+    const auto = (await admin('POST', `/api/retiros/${rid}/funciones/auto`, { rehacer: true })).data;
+    assert.ok(auto.asignados > 0 && auto.lideres > 0);
+    d = (await admin('GET', `/api/retiros/${rid}/programa`)).data;
+    assert.equal(d.funciones.find((f) => f.nombre === 'Kleenex y agua').personas.find((p) => p.lider).id, pablo, 'lidera quien tiene experiencia');
+    assert.ok(d.carga.every((c) => c.funciones.length > 0), 'todos tienen al menos una función');
+    assert.ok(Math.max(...d.carga.map((c) => c.funciones.length)) <= auto.maxCarga);
+    // Soporte 1 de mesa: el más experimentado.
+    for (const id of [lina, pablo]) await admin('PUT', `/api/participaciones/${id}/logistica`, { soporte: true });
+    await admin('PUT', `/api/retiros/${rid}/mesas`, { numMesas: 1, soportesPorMesa: 2 });
+    await admin('POST', `/api/retiros/${rid}/mesas/proponer`, { rehacer: true });
+    let lg = (await admin('GET', `/api/retiros/${rid}/logistica`)).data.personas;
+    assert.equal(lg.find((x) => x.soporte_principal).id, pablo);
+    await admin('PUT', `/api/participaciones/${lina}/logistica`, { soporte_principal: true });
+    lg = (await admin('GET', `/api/retiros/${rid}/logistica`)).data.personas;
+    assert.deepEqual(lg.filter((x) => x.soporte_principal).map((x) => x.id), [lina], 'un solo soporte 1 por mesa');
+
     // Quien se retira sale de sus funciones y actividades.
     await admin('PUT', `/api/participaciones/${lina}`, { estado: 'retirado' });
     d = (await admin('GET', `/api/retiros/${rid}/programa`)).data;
-    assert.equal(d.funciones.find((f) => f.id === fid).personas.length, 1);
+    assert.ok(d.funciones.every((f) => !f.personas.some((p) => p.id === lina)), 'quien se retira sale de sus funciones');
     assert.equal(d.items.find((x) => x.actividad === 'Comida').personas.length, 0);
   } finally { server.close(); }
 });

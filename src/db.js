@@ -196,6 +196,21 @@ CREATE TABLE IF NOT EXISTS programa_personas (
   participacion_id INTEGER NOT NULL REFERENCES participaciones(id) ON DELETE CASCADE,
   PRIMARY KEY (programa_id, participacion_id)
 );
+-- Experiencia en funciones de antes de la app (lo de retiros en la app se calcula solo).
+CREATE TABLE IF NOT EXISTS experiencia_previa (
+  persona_id INTEGER NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+  funcion TEXT NOT NULL,
+  veces INTEGER NOT NULL DEFAULT 0,
+  lider INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (persona_id, funcion)
+);
+-- Archivos de historial ya importados (para no sumar dos veces el mismo).
+CREATE TABLE IF NOT EXISTS historial_importes (
+  huella TEXT PRIMARY KEY,
+  nombre TEXT NOT NULL DEFAULT '',
+  usuario_id INTEGER,
+  creado TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS programa_dias (
   retiro_id INTEGER NOT NULL REFERENCES retiros(id) ON DELETE CASCADE,
   dia INTEGER NOT NULL,
@@ -285,6 +300,12 @@ function migrar(db) {
   const pcols = new Set(db.prepare('PRAGMA table_info(participaciones)').all().map((c) => c.name));
   if (!pcols.has('mesa')) db.exec('ALTER TABLE participaciones ADD COLUMN mesa INTEGER');
   if (!pcols.has('soporte')) db.exec('ALTER TABLE participaciones ADD COLUMN soporte INTEGER NOT NULL DEFAULT 0');
+  if (!pcols.has('soporte_principal')) db.exec('ALTER TABLE participaciones ADD COLUMN soporte_principal INTEGER NOT NULL DEFAULT 0');
+  // Historial de servicio de antes de la app.
+  if (!cols.has('servicios_previos')) db.exec('ALTER TABLE personas ADD COLUMN servicios_previos INTEGER NOT NULL DEFAULT 0');
+  if (!cols.has('mesas_previas')) db.exec('ALTER TABLE personas ADD COLUMN mesas_previas INTEGER NOT NULL DEFAULT 0');
+  const fcols = new Set(db.prepare('PRAGMA table_info(funciones)').all().map((c) => c.name));
+  if (!fcols.has('cupo')) db.exec('ALTER TABLE funciones ADD COLUMN cupo INTEGER NOT NULL DEFAULT 0');
   if (!pcols.has('habitacion_id')) db.exec('ALTER TABLE participaciones ADD COLUMN habitacion_id INTEGER REFERENCES habitaciones(id) ON DELETE SET NULL');
   // Código secreto del enlace de inscripción de cada retiro.
   for (const r of db.prepare("SELECT id FROM retiros WHERE codigo = ''").all()) {
