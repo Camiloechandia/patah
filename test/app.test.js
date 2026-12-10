@@ -278,6 +278,10 @@ test('mesas y habitaciones: propuesta sin mezclar sexo ni rol, y ajustes a mano'
     }
     const hermanos = cam.filter((x) => x.apellidos === 'Diaz Rojas');
     assert.notEqual(hermanos[0].mesa, hermanos[1].mesa, 'hermanos en mesas distintas');
+    // Entre personas del mismo sexo (y que no sean hermanos), el mayor nunca queda en una mesa de número más alto.
+    for (const a of cam) for (const b of cam) {
+      if (a.sexo === b.sexo && a.mesa < b.mesa && a.apellidos !== 'Diaz Rojas' && b.apellidos !== 'Diaz Rojas') assert.ok(a.edad >= b.edad, `${a.edad} en mesa ${a.mesa} y ${b.edad} en mesa ${b.mesa}`);
+    }
     assert.equal((await admin('PUT', `/api/participaciones/${cam[0].id}/logistica`, { mesa: 9 })).status, 400);
 
     // Habitaciones.

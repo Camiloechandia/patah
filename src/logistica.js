@@ -22,8 +22,9 @@ const entra = (f, incluirInscritos) => f.rol === 'servidor' || f.estado === 'con
 
 // ---------- Mesas ----------
 const apellidosDe = (f) => clave(f.apellidos);
-// Costo de una mesa: un solo hombre o una sola mujer es casi prohibido; hermanos juntos, muy malo; y luego que las edades se parezcan.
-function costoMesa(lista) {
+// Costo de una mesa: un solo hombre o una sola mujer es casi prohibido; hermanos juntos, muy malo; y luego la edad:
+// cada mesa tiene una edad objetivo (la de su franja: la mesa 1 los mayores) y, a igual costo, el mayor va en la mesa de número menor.
+function costoMesa(lista, mesa = 0, objetivo = null) {
   let c = 0;
   const F = lista.filter((x) => x.sexo === 'F').length;
   const M = lista.filter((x) => x.sexo === 'M').length;
@@ -36,27 +37,39 @@ function costoMesa(lista) {
     if (vistos.has(k)) c += 400; else vistos.add(k);
   }
   const e = lista.map((x) => x.edad).filter((v) => v !== null && v !== undefined);
-  if (e.length) { const mu = e.reduce((a, v) => a + v, 0) / e.length; c += e.reduce((a, v) => a + (v - mu) ** 2, 0); }
+  if (e.length) {
+    const mu = objetivo ?? e.reduce((a, v) => a + v, 0) / e.length;
+    c += e.reduce((a, v) => a + (v - mu) ** 2, 0) + 0.05 * mesa * e.reduce((a, v) => a + v, 0);
+  }
   return c;
 }
 // Mejora por cambios (dos personas de mesas cercanas intercambian) y movimientos que no descuadren el tamaño de las mesas.
 function optimizarMesas(cam, mesaDe, N, movible) {
   const total = cam.filter((f) => mesaDe.has(f.id)).length;
+  // Edad objetivo de cada mesa: el promedio de su franja si todos se ordenaran por edad.
+  const edades = cam.filter((f) => mesaDe.has(f.id) && f.edad !== null && f.edad !== undefined).map((f) => f.edad).sort((a, b) => b - a);
+  const objetivo = [null];
+  for (let i = 0, k = 0; i < N; i++) {
+    const n = Math.floor(edades.length / N) + (i < edades.length % N ? 1 : 0);
+    const franja = edades.slice(k, k + n); k += n;
+    objetivo.push(franja.length ? franja.reduce((a, v) => a + v, 0) / franja.length : null);
+  }
+  const costoMesaN = (lista, i) => costoMesa(lista, i, objetivo[i]);
   const [tMin, tMax] = [Math.floor(total / N), Math.ceil(total / N)];
   const mesas = () => { const m = Array.from({ length: N + 1 }, () => []); for (const f of cam) if (mesaDe.has(f.id)) m[mesaDe.get(f.id)].push(f); return m; };
-  for (let vuelta = 0; vuelta < 60; vuelta++) {
+  for (let vuelta = 0; vuelta < 400; vuelta++) {
     let mejoro = false;
     const m = mesas();
-    const costo = m.map(costoMesa);
+    const costo = m.map((l, i) => costoMesaN(l, i));
     for (let i = 1; i <= N && !mejoro; i++) {
-      for (let j = i + 1; j <= Math.min(N, i + 3) && !mejoro; j++) {
+      for (let j = i + 1; j <= N && !mejoro; j++) {
         const base = costo[i] + costo[j];
         let mejor = null;
         for (const a of m[i]) {
           if (!movible(a)) continue;
           for (const b of m[j]) {
             if (!movible(b)) continue;
-            const d = costoMesa([...m[i].filter((x) => x !== a), b]) + costoMesa([...m[j].filter((x) => x !== b), a]) - base;
+            const d = costoMesaN([...m[i].filter((x) => x !== a), b], i) + costoMesaN([...m[j].filter((x) => x !== b), a], j) - base;
             if (d < -0.01 && (!mejor || d < mejor.d)) mejor = { d, a, b };
           }
         }
@@ -65,7 +78,7 @@ function optimizarMesas(cam, mesaDe, N, movible) {
           if (m[o].length - 1 < tMin || m[dst].length + 1 > tMax) continue;
           for (const a of m[o]) {
             if (!movible(a)) continue;
-            const d = costoMesa(m[o].filter((x) => x !== a)) + costoMesa([...m[dst], a]) - base;
+            const d = costoMesaN(m[o].filter((x) => x !== a), o) + costoMesaN([...m[dst], a], dst) - base;
             if (d < -0.01 && (!mejor || d < mejor.d)) mejor = { d, a, a2: dst, o };
           }
         }
