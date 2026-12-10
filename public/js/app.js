@@ -317,7 +317,7 @@ async function vistaRetiro(id, tabInicial) {
     <div class="head"><h1>${esc(nombreRetiro(r))}</h1>
       ${r.estado === 'realizado' ? '<span class="tag tag-green">Realizado</span>' : '<span class="tag tag-orange">En preparación</span>'}
       <span class="spacer"></span>
-      <a class="btn btn-green btn-sm" href="#/retiro/${r.id}/importar">⬆️ Importar Excel</a>
+      <a class="btn btn-green btn-sm" href="#/retiro/${r.id}/importar">⬆️ Cargar Excel</a>
       <button class="btn btn-ghost btn-sm" id="editar">Editar datos</button></div>
     <p class="hint">${esc(r.parroquia)}${r.lugar ? ` · ${esc(r.lugar)}` : ''}${r.fecha_inicio ? ` · ${fechaLarga(r.fecha_inicio)}${r.fecha_fin ? ` – ${fechaLarga(r.fecha_fin)}` : ''}` : ''}</p>
     <form id="fe" class="card" hidden>
@@ -885,7 +885,7 @@ async function panelFunciones(r) {
           <td>${c.funciones.length}${c.soporte ? ' <span class="tag">+ mesa</span>' : ''} <span class="hint">${esc(c.funciones.join(', '))}</span></td><td>${c.lider || ''}</td><td>${c.actividades || ''}</td></tr>`).join('')}
         </tbody></table></div></details>
       <details class="card no-print" id="histCard"><summary><b>Historial de los servidores</b> <span class="hint">(retiros servidos, veces de mesa y funciones que ya han hecho)</span></summary>
-        <p class="hint">Lo de los retiros que están en la app se cuenta solo. Para lo de antes, importa el Excel de FUNCIONES (o EQUIPOS) de cada retiro anterior, un archivo por retiro, o escribe los números a mano.</p>
+        <p class="hint">Lo de los retiros que están en la app se cuenta solo. Lo mejor es cargar cada retiro anterior completo (créalo como "Ya se realizó" y usa "Cargar Excel"). Si solo tienes el Excel de FUNCIONES de un retiro viejo, impórtalo aquí, un archivo por retiro; no lo hagas con un retiro que ya cargaste completo, porque contaría doble. También puedes escribir los números a mano.</p>
         <label class="btn btn-ghost btn-sm">⬆️ Importar Excel de un retiro anterior<input type="file" id="impHist" accept=".xlsx" hidden></label>
         <div id="histTabla"><p class="empty">Cargando…</p></div></details>
       ${datalistServidores('listaServF', d.servidores)}`;
@@ -1074,22 +1074,89 @@ async function panelPrograma(r) {
 }
 let diaPElegido = 1;
 
+const TIPOS_EXCEL = {
+  formulario: { orden: 1, texto: (d) => `Formulario de ${d === 'servidores' ? 'servidores' : 'caminantes'}` },
+  funciones: { orden: 2, texto: (d) => (d === 'EQUIPOS' ? 'Equipos (líderes y apoyos)' : 'Funciones (y soportes de mesa)') },
+  programa: { orden: 3, texto: () => 'Minuto a minuto' },
+  mesas: { orden: 4, texto: () => 'Mesas' },
+  habitaciones: { orden: 5, texto: () => 'Habitaciones' },
+  desconocido: { orden: 9, texto: () => 'No lo reconozco todavía (se salta)' },
+  ilegible: { orden: 9, texto: () => 'No se pudo leer (¿es .xlsx?)' },
+};
 async function vistaImportar(id) {
   cargando();
   const r = await api('GET', `/api/retiros/${id}`);
   render(`
-    <div class="crumbs"><a href="#/">Inicio</a> › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › <a href="#/retiro/${r.id}">Retiro ${romano(r.numero)}</a> › Importar</div>
-    <div class="head"><h1>Importar Excel del formulario</h1></div>
+    <div class="crumbs"><a href="#/">Inicio</a> › <a href="#/parroquia/${r.parroquia_id}">${esc(r.parroquia)}</a> › <a href="#/retiro/${r.id}">Retiro ${romano(r.numero)}</a> › Cargar Excel</div>
+    <div class="head"><h1>Cargar los Excel del retiro ${romano(r.numero)}</h1>${r.estado === 'realizado' ? '<span class="tag tag-green">Realizado</span>' : ''}</div>
     <div class="card">
-      <p>Descarga las respuestas del Google Form como Excel (.xlsx) y súbelas aquí. La app reconoce si es el formulario de caminantes o el de servidores.</p>
-      <div class="toolbar">
+      <p>Escoge todos los Excel de la carpeta del retiro a la vez. La app reconoce cada uno y los carga en orden: primero los formularios (las personas), luego funciones, equipos, minuto a minuto, mesas y habitaciones.</p>
+      <p class="hint">Para retiros anteriores: crea el retiro con su número y fechas y márcalo como "Ya se realizó". Así cuenta en el historial de cada servidor, y quienes aparecen en las mesas quedan como caminantes que asistieron aunque no estén todos los pagos. Si un archivo se carga dos veces, se actualiza; no se duplica.</p>
+      <div class="toolbar"><input type="file" id="archivos" accept=".xlsx" multiple class="input"></div>
+      <div id="lista"></div>
+      <p class="error" id="err"></p>
+    </div>
+    <details class="card"><summary><b>Revisar un formulario fila por fila</b> <span class="hint">(para escoger qué filas importar)</span></summary>
+      <div class="toolbar" style="margin-top:.6rem">
         <input type="file" id="archivo" accept=".xlsx" class="input">
         <select id="tipo" class="input"><option value="">Detectar automáticamente</option><option value="caminantes">Caminantes</option><option value="servidores">Servidores</option></select>
         <button class="btn btn-primary" id="leer">Ver vista previa</button>
-      </div>
-      <p class="error" id="err"></p>
-    </div>
+      </div></details>
     <div id="vp"></div>`);
+  let archivos = [];
+  $('#archivos').onchange = async (e) => {
+    $('#err').textContent = '';
+    $('#lista').innerHTML = '<p class="empty">Revisando los archivos…</p>';
+    archivos = [];
+    for (const f of e.target.files) {
+      const buf = await f.arrayBuffer();
+      let t = { tipo: 'ilegible' };
+      try { t = await api('POST', `/api/retiros/${r.id}/excel/tipo`, buf, { raw: true }); } catch { /* ilegible */ }
+      archivos.push({ nombre: f.name, buf, ...t, estado: '' });
+    }
+    archivos.sort((a, b) => TIPOS_EXCEL[a.tipo].orden - TIPOS_EXCEL[b.tipo].orden || (a.detalle === 'servidores') - (b.detalle === 'servidores') || (a.detalle === 'EQUIPOS') - (b.detalle === 'EQUIPOS'));
+    pintar();
+  };
+  const pintar = (cargando = false) => {
+    const validos = archivos.filter((a) => TIPOS_EXCEL[a.tipo].orden < 9 && !a.hecho);
+    $('#lista').innerHTML = archivos.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Archivo</th><th>Qué es</th><th>Resultado</th></tr></thead><tbody>
+      ${archivos.map((a) => `<tr class="${TIPOS_EXCEL[a.tipo].orden >= 9 ? 'muted' : ''}"><td>${esc(a.nombre)}</td><td>${esc(TIPOS_EXCEL[a.tipo].texto(a.detalle))}</td><td>${a.estado}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${validos.length ? `<button class="btn btn-primary" id="cargarTodo" ${cargando ? 'disabled' : ''}>${cargando ? 'Cargando…' : `Cargar ${validos.length} archivo${validos.length > 1 ? 's' : ''}`}</button>` : ''}` : '';
+    if ($('#cargarTodo')) $('#cargarTodo').onclick = cargarTodo;
+  };
+  const sin = (o) => (o.sinFicha?.length ? ` <span class="hint" title="${esc(o.sinFicha.join(', '))}">· ${o.sinFicha.length} nombres sin ficha</span>` : '');
+  const cargarTodo = async () => {
+    pintar(true);
+    for (const a of archivos) {
+      if (TIPOS_EXCEL[a.tipo].orden >= 9 || a.hecho) continue;
+      a.estado = '⏳';
+      pintar(true);
+      try {
+        if (a.tipo === 'formulario') {
+          const vp = await api('POST', `/api/importar/vista-previa?retiro=${r.id}&tipo=${a.detalle}`, a.buf, { raw: true });
+          const o = await api('POST', '/api/importar/confirmar', { token: vp.token, excluir: [] });
+          a.estado = `✅ ${o.creadas} nuevas, ${o.actualizadas} actualizadas${vp.conError ? ` · ${vp.conError} ${vp.conError === 1 ? 'fila no se importó' : 'filas no se importaron'}` : ''}`;
+        } else if (a.tipo === 'funciones') {
+          const o = await api('POST', `/api/retiros/${r.id}/funciones/importar`, a.buf, { raw: true });
+          a.estado = `✅ ${o.asignados} asignaciones${o.soportes ? `, ${o.soportes} soportes` : ''}${sin(o)}`;
+        } else if (a.tipo === 'programa') {
+          const o = await api('POST', `/api/retiros/${r.id}/programa/importar?reemplazar=1`, a.buf, { raw: true });
+          a.estado = `✅ ${o.actividades} actividades en ${o.dias} días${sin(o)}`;
+        } else if (a.tipo === 'mesas') {
+          const o = await api('POST', `/api/retiros/${r.id}/mesas/importar`, a.buf, { raw: true });
+          a.estado = `✅ ${o.mesas} mesas, ${o.ubicados} personas${o.asistieron ? `, ${o.asistieron} caminantes asistieron` : ''}${sin(o)}`;
+        } else if (a.tipo === 'habitaciones') {
+          const o = await api('POST', `/api/retiros/${r.id}/habitaciones/importar`, a.buf, { raw: true });
+          a.estado = `✅ ${o.cuartos} cuartos, ${o.ubicados} personas${sin(o)}`;
+        }
+        a.hecho = true;
+      } catch (err) { a.estado = `<span class="tag tag-red">${esc(err.message)}</span>`; }
+      pintar(true);
+    }
+    pintar();
+    $('#lista').insertAdjacentHTML('beforeend', ` <a class="btn btn-ghost" href="#/retiro/${r.id}">Ver el retiro</a>`);
+  };
   $('#leer').onclick = async () => {
     const f = $('#archivo').files[0];
     if (!f) return ($('#err').textContent = 'Escoge un archivo');

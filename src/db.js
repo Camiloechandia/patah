@@ -300,6 +300,8 @@ function migrar(db) {
   const pcols = new Set(db.prepare('PRAGMA table_info(participaciones)').all().map((c) => c.name));
   if (!pcols.has('mesa')) db.exec('ALTER TABLE participaciones ADD COLUMN mesa INTEGER');
   if (!pcols.has('soporte')) db.exec('ALTER TABLE participaciones ADD COLUMN soporte INTEGER NOT NULL DEFAULT 0');
+  // Asistió al retiro (lo prueban las mesas de un retiro ya realizado): cuenta aunque no estén registrados todos los pagos.
+  if (!pcols.has('asistio')) db.exec('ALTER TABLE participaciones ADD COLUMN asistio INTEGER NOT NULL DEFAULT 0');
   if (!pcols.has('soporte_principal')) db.exec('ALTER TABLE participaciones ADD COLUMN soporte_principal INTEGER NOT NULL DEFAULT 0');
   // Historial de servicio de antes de la app.
   if (!cols.has('servicios_previos')) db.exec('ALTER TABLE personas ADD COLUMN servicios_previos INTEGER NOT NULL DEFAULT 0');

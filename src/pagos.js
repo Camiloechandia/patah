@@ -5,17 +5,17 @@ import { tx } from './db.js';
 const cfg = (r) => (typeof r.config === 'string' ? JSON.parse(r.config) : r.config || {});
 
 // Un caminante cuenta ("confirmado") solo cuando sus pagos del retiro cubren el valor completo.
-// No toca a quien se marcó que no va. Si ya está confirmado como caminante en otro retiro, queda inscrito.
+// Quien consta que asistió (mesas de un retiro realizado) también cuenta. No toca a quien se marcó que no va. Si ya está confirmado como caminante en otro retiro, queda inscrito.
 export function recalcularEstados(db, retiro, personaId = null) {
   const valor = Number(cfg(retiro).valorRetiro) || 0;
-  const filas = db.prepare(`SELECT pa.id, pa.persona_id, pa.estado,
+  const filas = db.prepare(`SELECT pa.id, pa.persona_id, pa.estado, pa.asistio,
       COALESCE((SELECT SUM(valor) FROM pagos g WHERE g.retiro_id = pa.retiro_id AND g.persona_id = pa.persona_id AND g.concepto = 'retiro'), 0) AS pagado
     FROM participaciones pa WHERE pa.retiro_id = ? AND pa.rol = 'caminante' AND pa.estado <> 'retirado'
     ${personaId ? 'AND pa.persona_id = ?' : ''}`).all(...(personaId ? [retiro.id, personaId] : [retiro.id]));
   const upd = db.prepare('UPDATE participaciones SET estado = ? WHERE id = ?');
   const conflictos = [];
   for (const f of filas) {
-    const nuevo = valor > 0 && f.pagado >= valor ? 'confirmado' : 'inscrito';
+    const nuevo = f.asistio || (valor > 0 && f.pagado >= valor) ? 'confirmado' : 'inscrito';
     if (nuevo === f.estado) continue;
     try { upd.run(nuevo, f.id); } catch { conflictos.push(f.persona_id); }
   }

@@ -10,6 +10,7 @@ import { rutasPagos, recalcularEstados } from './src/pagos.js';
 import { rutasInscripcion } from './src/inscripcion.js';
 import { rutasLogistica } from './src/logistica.js';
 import { rutasPrograma } from './src/programa.js';
+import { rutasCargar } from './src/cargar.js';
 import { rutasPublicas, rutasPrivadas, MIEMBRO_SQL as miembroSql } from './src/reuniones.js';
 import { limpiar, nombrePropio, telefono, documento, tipoDocumento, fecha } from './src/normalizar.js';
 
@@ -512,6 +513,7 @@ export function createApp({ dbFile = path.join(DATA_DIR, 'patah.db') } = {}) {
   rutasPagos(app, { db, ok, httpError, log, retiroVisible });
   rutasLogistica(app, { db, ok, httpError, log, retiroVisible, filtroPersonas });
   rutasPrograma(app, { db, ok, httpError, log, retiroVisible });
+  rutasCargar(app, { db, ok, httpError, log, retiroVisible });
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'No existe' }));
 
